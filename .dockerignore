@@ -6,6 +6,8 @@ __pycache__
 .pytest_cache
 .ruff_cache
 .env
+# Секреты в образ не запекаются — подключаются при запуске.
+secrets
 media
 tests
 docs
