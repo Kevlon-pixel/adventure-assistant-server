@@ -128,7 +128,8 @@ async def test_category_management(client, make_account, make_place):
     )
     assert created.status_code == 201
     category_id = created.json()["id"]
-    assert "test_food" in [c["slug"] for c in (await client.get("/categories")).json()]
+    # Новая категория встаёт в конец списка, а не перед теми, что уже были.
+    assert [c["slug"] for c in (await client.get("/categories")).json()][-1] == "test_food"
 
     duplicate = await client.post(
         "/categories", json={"slug": "test_food", "name": "Ещё раз"}, headers=moderator.headers
