@@ -11,6 +11,10 @@ async def test_categories_are_seeded(client):
     assert response.status_code == 200
     slugs = [c["slug"] for c in response.json()]
     assert {"museum", "park", "castle"} <= set(slugs)
+    # У каждой категории базового справочника есть группа — по ним приложение делит список.
+    groups = {c["slug"]: c["group"] for c in response.json()}
+    assert (groups["castle"], groups["museum"], groups["park"]) == ("city", "culture", "nature")
+    assert "other" not in groups.values()
 
 
 async def test_search_and_filters(client, make_place):
@@ -128,6 +132,16 @@ async def test_category_management(client, make_account, make_place):
     )
     assert created.status_code == 201
     category_id = created.json()["id"]
+    # Группу можно не указывать — категория попадает в «прочее»; потом её можно сменить.
+    assert created.json()["group"] == "other"
+    moved = await client.patch(
+        f"/categories/{category_id}", json={"group": "culture"}, headers=moderator.headers
+    )
+    assert moved.json()["group"] == "culture" and moved.json()["name"] == "Гастрономия"
+    unknown = await client.patch(
+        f"/categories/{category_id}", json={"group": "space"}, headers=moderator.headers
+    )
+    assert unknown.status_code == 422
     # Новая категория встаёт в конец списка, а не перед теми, что уже были.
     assert [c["slug"] for c in (await client.get("/categories")).json()][-1] == "test_food"
 

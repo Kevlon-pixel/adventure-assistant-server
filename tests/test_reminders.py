@@ -30,12 +30,13 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-async def register(client, account, token: str = "device-token", timezone: str = KALININGRAD) -> None:
-    response = await client.put(
-        "/devices",
-        json={"token": token, "platform": "android", "timezone": timezone},
-        headers=account.headers,
-    )
+async def register(
+    client, account, token: str = "device-token", timezone: str = KALININGRAD, lead_min: int | None = None
+) -> None:
+    body = {"token": token, "platform": "android", "timezone": timezone}
+    if lead_min is not None:
+        body["reminder_lead_min"] = lead_min
+    response = await client.put("/devices", json=body, headers=account.headers)
     assert response.status_code == 204, response.text
 
 
@@ -93,6 +94,32 @@ async def test_reminder_is_sent_once_within_lead_window(client, make_account):
     # Следующие проверки то же событие не дублируют.
     assert await run(sender, EVENT_UTC - timedelta(minutes=24)) == 0
     assert len(sender.sent) == 1
+
+
+async def test_each_device_has_its_own_lead_time(client, make_account):
+    account = await make_account()
+    await register(client, account, token="default-phone")
+    await register(client, account, token="early-phone", lead_min=120)
+    await register(client, account, token="late-phone", lead_min=10)
+    await plan_item(client, account)
+    sender = FakeSender()
+
+    # За полтора часа: напоминание получает только устройство, где выбрано «за два часа».
+    assert await run(sender, EVENT_UTC - timedelta(minutes=90)) == 1
+    # За 25 минут: очередь устройства со сроком по умолчанию.
+    assert await run(sender, EVENT_UTC - timedelta(minutes=25)) == 1
+    # За 5 минут: и того, где выбрано «за 10 минут».
+    assert await run(sender, EVENT_UTC - timedelta(minutes=5)) == 1
+    assert [token for token, _, _ in sender.sent] == ["early-phone", "default-phone", "late-phone"]
+
+    # Срок меняется повторной регистрацией; слишком большой и слишком малый отклоняются.
+    for bad in (1, 100_000):
+        refused = await client.put(
+            "/devices",
+            json={"token": "t", "platform": "android", "timezone": KALININGRAD, "reminder_lead_min": bad},
+            headers=account.headers,
+        )
+        assert refused.status_code == 422
 
 
 async def test_event_time_follows_device_timezone(client, make_account):

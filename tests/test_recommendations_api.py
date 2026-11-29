@@ -60,9 +60,21 @@ async def test_plan_by_car_reaches_the_coast_and_honours_exclusions(client, make
     assert "Променад Светлогорска" not in names
 
 
+async def test_guest_gets_a_plan_by_requested_interests(client, make_place):
+    """Гость пользуется приложением без входа: интересы приходят в запросе, профиля у него нет."""
+    await seed_city(make_place)
+    body = {"start": START, "days": 1, "pace": "relaxed", "interests": ["park"]}
+    response = await client.post("/recommendations/plan", json=body)
+    assert response.status_code == 200
+    names = [stop["place"]["name"] for stop in response.json()["days"][0]["stops"]]
+    assert "Парк «Южный»" in names
+    # Без интересов план гостю всё равно строится — по известности мест.
+    plain = await client.post("/recommendations/plan", json={"start": START, "days": 1})
+    assert plain.status_code == 200 and plain.json()["days"][0]["stops"]
+
+
 async def test_plan_validation(client, make_account):
     account = await make_account()
-    assert (await client.post("/recommendations/plan", json={"start": START, "days": 2})).status_code == 401
     too_long = await client.post(
         "/recommendations/plan", json={"start": START, "days": 99}, headers=account.headers
     )

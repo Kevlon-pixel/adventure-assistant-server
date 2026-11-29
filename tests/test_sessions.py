@@ -75,6 +75,21 @@ async def test_login_attempts_are_limited(client, make_account, monkeypatch):
     assert (await client.get("/users/me", headers=account.headers)).status_code == 200
 
 
+async def test_guest_requests_are_limited_but_signed_in_are_not(client, make_account, monkeypatch):
+    account = await make_account()
+    monkeypatch.setattr(get_settings(), "guest_rate_limit_per_min", 2)
+    body = {"points": [{"lat": 54.7065, "lon": 20.512}, {"lat": 54.722, "lon": 20.5235}]}
+
+    guest = [(await client.post("/routes", json=body)).status_code for _ in range(4)]
+    assert guest == [200, 200, 429, 429]
+    # Вошедшего ограничение для гостей не касается, каталог под него не попадает.
+    signed = [
+        (await client.post("/routes", json=body, headers=account.headers)).status_code for _ in range(4)
+    ]
+    assert signed == [200] * 4
+    assert (await client.get("/categories")).status_code == 200
+
+
 def test_production_refuses_the_public_secret():
     with pytest.raises(ValidationError):
         Settings(environment="production", jwt_secret=DEV_JWT_SECRET)

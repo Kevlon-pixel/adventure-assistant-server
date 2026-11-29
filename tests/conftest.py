@@ -16,6 +16,7 @@ os.environ["APP_FIREBASE_CREDENTIALS_FILE"] = ""
 # Тесты регистрируют десятки пользователей подряд; ограничение частоты включается
 # только в тесте, который его проверяет.
 os.environ["APP_AUTH_RATE_LIMIT_PER_MIN"] = "0"
+os.environ["APP_GUEST_RATE_LIMIT_PER_MIN"] = "0"
 os.environ["APP_MEDIA_DIR"] = tempfile.mkdtemp(prefix="planner-media-")
 
 import pytest  # noqa: E402

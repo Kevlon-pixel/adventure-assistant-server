@@ -26,9 +26,12 @@ async def test_fallback_route_is_approximate(client, make_account):
     assert route["distance_m"] == pytest.approx(sum(leg["distance_m"] for leg in route["legs"]), abs=0.2)
 
 
-async def test_route_requires_auth_and_two_points(client, make_account):
+async def test_route_is_open_to_guests_and_needs_two_points(client, make_account):
     account = await make_account()
-    assert (await client.post("/routes", json={"points": POINTS})).status_code == 401
+    # Без входа маршрут строится так же: гость ведёт поездки на устройстве.
+    guest = await client.post("/routes", json={"points": POINTS})
+    assert guest.status_code == 200
+    assert len(guest.json()["legs"]) == 2
     one_point = await client.post("/routes", json={"points": POINTS[:1]}, headers=account.headers)
     assert one_point.status_code == 422
 

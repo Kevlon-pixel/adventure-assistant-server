@@ -42,6 +42,19 @@ async def cleanup() -> int:
         return await remove_orphan_media(session, datetime.now(UTC), GRACE)
 
 
+async def test_catalog_images_are_open_to_guests(client, make_account, make_place):
+    moderator = await make_account()
+    shown, hidden, note_photo = [await upload(client, moderator) for _ in range(3)]
+    await make_place("Музей янтаря", 54.722, 20.5235, image_url=shown, images=[shown])
+    await make_place("Черновик", 54.72, 20.52, image_url=hidden, is_published=False)
+
+    # Каталог открыт без входа — значит, и фотографии его мест.
+    assert (await client.get(f"http://test{shown}")).status_code == 200
+    # Фотография скрытого места и личный снимок без входа не отдаются.
+    assert (await client.get(f"http://test{hidden}")).status_code == 401
+    assert (await client.get(f"http://test{note_photo}")).status_code == 401
+
+
 async def test_images_are_served_only_to_signed_in_users(client, make_account):
     owner, other = await make_account(), await make_account()
     url = await upload(client, owner)
