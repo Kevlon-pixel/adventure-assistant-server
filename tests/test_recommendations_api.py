@@ -104,8 +104,10 @@ async def test_image_upload(client, make_account):
     assert url.startswith(f"/media/{account.id}/") and url.endswith(".jpg")
 
     # Файл раздаётся сервером, перекодирован в JPEG и уменьшен до лимита по длинной стороне.
-    served = await client.get(f"http://test{url}")
+    served = await client.get(f"http://test{url}", headers=account.headers)
     assert served.status_code == 200
+    # Без входа изображение не отдаётся, даже если ссылка известна.
+    assert (await client.get(f"http://test{url}")).status_code == 401
     image = Image.open(io.BytesIO(served.content))
     assert image.format == "JPEG"
     assert image.size == (2048, 1024)

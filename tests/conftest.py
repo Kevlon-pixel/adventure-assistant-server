@@ -13,6 +13,9 @@ os.environ["APP_REDIS_URL"] = ""
 os.environ["APP_OSRM_FOOT_URL"] = ""
 os.environ["APP_OSRM_CAR_URL"] = ""
 os.environ["APP_FIREBASE_CREDENTIALS_FILE"] = ""
+# Тесты регистрируют десятки пользователей подряд; ограничение частоты включается
+# только в тесте, который его проверяет.
+os.environ["APP_AUTH_RATE_LIMIT_PER_MIN"] = "0"
 os.environ["APP_MEDIA_DIR"] = tempfile.mkdtemp(prefix="planner-media-")
 
 import pytest  # noqa: E402
@@ -43,7 +46,8 @@ async def clean_state() -> AsyncIterator[None]:
         # Справочник категорий наполняется миграцией и между тестами сохраняется.
         await session.execute(
             text(
-                "TRUNCATE users, places, trips, trip_items, trip_notes, routes, devices, reminders_sent"
+                "TRUNCATE users, places, trips, trip_items, trip_notes, routes, devices, reminders_sent,"
+                " user_sessions"
                 " RESTART IDENTITY CASCADE"
             )
         )

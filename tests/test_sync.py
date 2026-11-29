@@ -45,6 +45,11 @@ async def sync(client, account, **body) -> dict:
     return response.json()
 
 
+async def pull(client, account) -> dict:
+    """Всё, что получит новое устройство пользователя при первой синхронизации."""
+    return await sync(client, account, cursor=0)
+
+
 async def test_push_then_pull_on_another_device(client, make_account, make_place):
     account = await make_account()
     place_id = await make_place("Музей янтаря", 54.7220, 20.5226)
@@ -97,9 +102,7 @@ async def test_newer_edit_wins(client, make_account):
 
     # Правка B отброшена, а в ответе пришла актуальная версия, чтобы B её принял.
     assert [t["title"] for t in late["trips"]] == ["От A"]
-    assert (await client.get(f"/trips/{trip['id']}", headers=account.headers)).json()["trip"][
-        "title"
-    ] == "От A"
+    assert [t["title"] for t in (await pull(client, account))["trips"]] == ["От A"]
 
 
 async def test_stale_push_gets_server_version_even_with_current_cursor(client, make_account):
@@ -142,9 +145,6 @@ async def test_deletion_propagates_as_tombstone(client, make_account):
     assert fresh["items"] == []
     assert (await sync(client, account, cursor=fresh["cursor"]))["items"] == []
 
-    detail = (await client.get(f"/trips/{trip['id']}", headers=account.headers)).json()
-    assert detail["items"] == []
-
 
 async def test_deleted_trip_disappears(client, make_account):
     account = await make_account()
@@ -153,9 +153,7 @@ async def test_deleted_trip_disappears(client, make_account):
     await sync(client, account, trips=[trip], items=[item])
     await sync(client, account, trips=[{**trip, "deleted_at": now_iso(1), "updated_at": now_iso(1)}])
 
-    assert (await client.get("/trips", headers=account.headers)).json() == []
-    assert (await client.get(f"/trips/{trip['id']}", headers=account.headers)).status_code == 404
-    fresh = await sync(client, account, cursor=0)
+    fresh = await pull(client, account)
     assert fresh["trips"] == fresh["items"] == []
 
 
@@ -191,11 +189,13 @@ async def test_users_cannot_touch_each_others_trips(client, make_account):
     assert [t["id"] for t in attack["trips"]] == [own_trip["id"]]
     assert attack["items"] == []
 
-    detail = (await client.get(f"/trips/{trip['id']}", headers=owner.headers)).json()
-    assert detail["trip"]["title"] == "Моя"
-    assert [i["custom_title"] for i in detail["items"]] == ["Моя точка"]
-    assert detail["notes"] == []
-    assert (await client.get(f"/trips/{trip['id']}", headers=intruder.headers)).status_code == 404
+    # У владельца всё осталось как было.
+    untouched = await pull(client, owner)
+    assert [t["title"] for t in untouched["trips"]] == ["Моя"]
+    assert [i["custom_title"] for i in untouched["items"]] == ["Моя точка"]
+    assert untouched["notes"] == []
+    # Взломщик чужую поездку не видит и при синхронизации с нуля.
+    assert [t["id"] for t in (await pull(client, intruder))["trips"]] == [own_trip["id"]]
 
 
 async def test_item_with_unknown_place_is_rejected(client, make_account):
@@ -216,15 +216,8 @@ async def test_note_must_reference_item_of_same_trip(client, make_account):
     assert [(r["entity"], r["reason"]) for r in result["rejected"]] == [("note", "item_not_found")]
 
 
-async def test_trip_list_and_validation(client, make_account):
+async def test_validation_and_auth(client, make_account):
     account = await make_account()
-    trip = trip_payload()
-    await sync(client, account, trips=[trip], items=[item_payload(trip["id"], custom_title="Точка")])
-
-    listed = (await client.get("/trips", headers=account.headers)).json()
-    assert len(listed) == 1
-    assert listed[0]["items_count"] == 1
-
     reversed_dates = trip_payload(start_date="2027-05-03", end_date="2027-05-01")
     response = await client.post("/sync", json={"trips": [reversed_dates]}, headers=account.headers)
     assert response.status_code == 422
