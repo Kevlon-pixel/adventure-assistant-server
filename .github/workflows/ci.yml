@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      # Тесты работают с настоящей PostgreSQL с PostGIS; расширения создаёт первая миграция.
+      postgres:
+        image: postgis/postgis:17-3.5
+        env:
+          POSTGRES_USER: planner
+          POSTGRES_PASSWORD: planner
+          POSTGRES_DB: planner_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U planner -d planner_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Зависимости
+        run: uv sync --frozen
+      - name: Стиль и форматирование
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Тесты
+        run: uv run pytest
