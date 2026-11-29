@@ -20,4 +20,5 @@
 | Ролевое управление каталогом | Сделано: роли user, moderator, admin; правка каталога через API | `app/api/deps.py`, `app/api/routes/catalog.py`, `app/api/routes/users.py` |
 | Кэширование часто используемых данных | Сделано: Redis | `app/core/cache.py`, `app/services/routing.py` |
 
-Отправка push-уведомлений на сервере не реализована.
+Сверх перечисленного сервер отправляет напоминания о событиях push-уведомлениями
+через Firebase Cloud Messaging — см. [reminders.md](reminders.md).

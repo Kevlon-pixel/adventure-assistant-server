@@ -17,6 +17,7 @@
 | [sync.md](sync.md) | Правила синхронизации поездок |
 | [routing.md](routing.md) | Построение маршрутов |
 | [recommendations.md](recommendations.md) | Алгоритм подбора маршрута |
+| [reminders.md](reminders.md) | Напоминания о событиях: push-уведомления |
 | [catalog-data.md](catalog-data.md) | Каталог достопримечательностей: источники и сборка |
 | [deployment.md](deployment.md) | Запуск, порты, настройки, скрипты |
 | [testing.md](testing.md) | Тесты |

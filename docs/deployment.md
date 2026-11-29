@@ -75,6 +75,9 @@ Redis.
 | `APP_MEDIA_DIR` | `media` | Каталог изображений |
 | `APP_MAX_UPLOAD_MB` | 10 | Предел размера загрузки |
 | `APP_IMAGE_MAX_SIDE_PX` | 2048 | Предел длинной стороны изображения |
+| `APP_FIREBASE_CREDENTIALS_FILE` | пусто | Файл ключа сервисного аккаунта Firebase; пусто или файла нет — напоминания не отправляются |
+| `APP_REMINDER_LEAD_MIN` | 30 | За сколько минут до события отправлять напоминание |
+| `APP_REMINDER_POLL_S` | 60 | Как часто проверять, не пора ли напомнить |
 | `APP_CATALOG_CACHE_TTL_S` | 300 | Срок кэша каталога |
 | `APP_ROUTE_CACHE_TTL_S` | 604800 | Срок кэша маршрутов |
 
@@ -88,7 +91,8 @@ Redis.
 |---|---|---|
 | `secrets/firebase-service-account.json` | Ключ сервисного аккаунта Firebase для отправки уведомлений | `FIREBASE_SERVICE_ACCOUNT` |
 
-Каталог `secrets/` исключён из git и из образа сервера. Правила — в
+Каталог `secrets/` исключён из git и из образа сервера; в контейнер он
+подключается при запуске только для чтения. Правила — в
 [conventions.md](conventions.md#секреты).
 
 ## Скрипты
