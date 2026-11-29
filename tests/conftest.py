@@ -12,6 +12,7 @@ os.environ["APP_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["APP_REDIS_URL"] = ""
 os.environ["APP_OSRM_FOOT_URL"] = ""
 os.environ["APP_OSRM_CAR_URL"] = ""
+os.environ["APP_FIREBASE_CREDENTIALS_FILE"] = ""
 os.environ["APP_MEDIA_DIR"] = tempfile.mkdtemp(prefix="planner-media-")
 
 import pytest  # noqa: E402
@@ -41,7 +42,10 @@ async def clean_state() -> AsyncIterator[None]:
     async with get_sessionmaker()() as session:
         # Справочник категорий наполняется миграцией и между тестами сохраняется.
         await session.execute(
-            text("TRUNCATE users, places, trips, trip_items, trip_notes, routes RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE users, places, trips, trip_items, trip_notes, routes, devices, reminders_sent"
+                " RESTART IDENTITY CASCADE"
+            )
         )
         await session.execute(text("DELETE FROM categories WHERE slug LIKE 'test_%'"))
         await session.commit()
