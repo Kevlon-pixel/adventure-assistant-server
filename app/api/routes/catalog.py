@@ -60,7 +60,11 @@ async def list_categories(session: SessionDep) -> list[dict]:
 
 @router.post("/categories", response_model=CategoryOut, status_code=status.HTTP_201_CREATED)
 async def create_category(body: CategoryCreate, _: CatalogEditor, session: SessionDep) -> Category:
-    category = Category(**body.model_dump())
+    data = body.model_dump()
+    if data["sort_order"] is None:
+        last = await session.scalar(select(func.max(Category.sort_order)))
+        data["sort_order"] = 0 if last is None else last + 1
+    category = Category(**data)
     session.add(category)
     try:
         await session.commit()
@@ -275,6 +279,8 @@ async def update_place(
         place.location = f"SRID=4326;POINT({lon} {lat})"
     for field, value in data.items():
         setattr(place, field, value)
+    # Место, которое правил модератор, импорт каталога больше не перезаписывает.
+    place.source = "manual"
     await session.commit()
     await session.refresh(place)
     await invalidate_catalog()

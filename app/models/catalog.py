@@ -40,7 +40,8 @@ class Place(TimestampMixin, Base):
     image_url: Mapped[str | None] = mapped_column(String(1000))
     images: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
-    # Происхождение записи: 'osm' — импорт, 'manual' — добавлено модератором.
+    # Происхождение записи: 'osm' и 'wikidata' — импорт из открытых данных,
+    # 'manual' — место добавил или правил модератор, и импорт его не трогает.
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual", nullable=False)
     osm_type: Mapped[str | None] = mapped_column(String(10))
     osm_id: Mapped[int | None] = mapped_column(BigInteger)

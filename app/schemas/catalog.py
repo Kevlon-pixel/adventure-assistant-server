@@ -25,7 +25,8 @@ class CategoryCreate(BaseModel):
     slug: str = Field(min_length=1, max_length=50, pattern=r"^[a-z0-9_]+$")
     name: str = Field(min_length=1, max_length=100)
     default_visit_min: int = Field(default=60, ge=5, le=1440)
-    sort_order: int = 0
+    # Место в списке категорий; не задано — новая категория встаёт последней.
+    sort_order: int | None = None
 
 
 class CategoryUpdate(BaseModel):
