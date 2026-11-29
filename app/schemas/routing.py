@@ -1,15 +1,10 @@
 import uuid
 from datetime import time
-from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
+from app.core.types import Pace, Profile
 from app.schemas.catalog import GeoPoint, PlaceOut
-
-
-class Profile(StrEnum):
-    foot = "foot"
-    car = "car"
 
 
 class RouteRequest(BaseModel):
@@ -36,12 +31,6 @@ class RouteOut(BaseModel):
     legs: list[RouteLeg]
     # True — маршрутизатор недоступен, отрезки проведены по прямой с оценкой времени.
     approximate: bool
-
-
-class Pace(StrEnum):
-    relaxed = "relaxed"
-    normal = "normal"
-    intense = "intense"
 
 
 class PlanRequest(BaseModel):

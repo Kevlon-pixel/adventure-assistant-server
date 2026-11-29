@@ -1,78 +1,58 @@
-import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from contextlib import asynccontextmanager
 
-import httpx
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
+from prometheus_fastapi_instrumentator import Instrumentator
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.routes import auth, catalog, devices, routing, trips, uploads, users
-from app.core.cache import close_cache
+from app.core.cache import close_cache, get_cache
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_sessionmaker
-from app.services.push import FcmSender
-from app.services.reminders import send_due_reminders
+from app.core.errors import ConflictError, DomainError, InvalidError, NotFoundError
 from app.services.routing import close_http
 
 # Журнал приложения выводится рядом с журналом веб-сервера: без этой настройки
-# сообщения уровня INFO (например, «напоминания включены») не были бы видны.
+# сообщения уровня INFO не были бы видны.
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
-log = logging.getLogger("planner")
-
-
-async def _reminder_loop(sender: FcmSender) -> None:
-    """Периодически отправляет напоминания о близких событиях. Сбой одной проверки
-    не останавливает цикл: следующая начнётся по расписанию."""
-    settings = get_settings()
-    lead = timedelta(minutes=settings.reminder_lead_min)
-    while True:
-        try:
-            async with get_sessionmaker()() as session:
-                sent = await send_due_reminders(session, sender, datetime.now(UTC), lead)
-            if sent:
-                log.info("reminders sent: %d", sent)
-        except Exception:
-            log.exception("reminder check failed")
-        await asyncio.sleep(settings.reminder_poll_s)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    settings = get_settings()
-    reminders: asyncio.Task | None = None
-    push_http: httpx.AsyncClient | None = None
-    credentials = Path(settings.firebase_credentials_file) if settings.firebase_credentials_file else None
-    if credentials is not None and credentials.is_file():
-        push_http = httpx.AsyncClient(timeout=10)
-        reminders = asyncio.create_task(_reminder_loop(FcmSender.from_file(credentials, push_http)))
-        log.info("push reminders enabled")
-    else:
-        # Без ключа Firebase сервер работает как обычно, просто никому не напоминает.
-        log.info("push reminders disabled: no firebase credentials")
-
+    # Фоновых задач здесь нет: напоминания и уборку изображений ведёт app.worker.
     yield
-
-    if reminders is not None:
-        reminders.cancel()
-        with suppress(asyncio.CancelledError):
-            await reminders
-    if push_http is not None:
-        await push_http.aclose()
     await close_http()
     await close_cache()
     await dispose_engine()
+
+
+# Ошибки предметной области превращаются в ответы здесь, в одном месте.
+_ERROR_STATUS = {
+    NotFoundError: status.HTTP_404_NOT_FOUND,
+    ConflictError: status.HTTP_409_CONFLICT,
+    InvalidError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+}
+
+
+async def _domain_error(_: Request, error: DomainError) -> JSONResponse:
+    code = _ERROR_STATUS.get(type(error), status.HTTP_400_BAD_REQUEST)
+    return JSONResponse({"detail": str(error)}, status_code=code)
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Travel Planner API", version="0.1.0", lifespan=lifespan)
 
-    # Мобильному клиенту CORS не нужен; открыт для Swagger UI и возможной веб-панели.
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+    # Мобильному клиенту CORS не нужен; он для Swagger UI и возможной веб-панели.
+    # В разработке открыт всем, на боевом сервере — только перечисленным сайтам.
+    origins = ["*"] if settings.environment == "development" else settings.cors_origins
+    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
+
+    app.add_exception_handler(DomainError, _domain_error)
 
     api = APIRouter(prefix="/api/v1")
     for module in (auth, users, catalog, trips, routing, uploads, devices):
@@ -80,13 +60,37 @@ def create_app() -> FastAPI:
     app.include_router(api)
 
     settings.media_dir.mkdir(parents=True, exist_ok=True)
-    app.mount(settings.media_url_prefix, StaticFiles(directory=settings.media_dir), name="media")
+    app.include_router(uploads.media_router, prefix=settings.media_url_prefix)
 
     @app.get("/health", tags=["service"])
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
+    async def health() -> JSONResponse:
+        """Состояние сервера и того, от чего он зависит. Без базы сервер не работает — ответ
+        503; без кэша работает медленнее — ответ 200 с пометкой."""
+        database = await _database_alive()
+        cache = await get_cache().ping()
+        body = {
+            "status": "ok" if database and cache else "degraded" if database else "unavailable",
+            "database": "ok" if database else "unavailable",
+            "cache": "ok" if cache else "unavailable",
+        }
+        code = status.HTTP_200_OK if database else status.HTTP_503_SERVICE_UNAVAILABLE
+        return JSONResponse(body, status_code=code)
+
+    # Метрики запросов для Prometheus: число, длительность, коды ответов по обработчикам.
+    Instrumentator(excluded_handlers=["/health", "/metrics"]).instrument(app).expose(
+        app, endpoint="/metrics", include_in_schema=False
+    )
 
     return app
+
+
+async def _database_alive() -> bool:
+    try:
+        async with get_sessionmaker()() as session:
+            await session.execute(text("SELECT 1"))
+        return True
+    except (SQLAlchemyError, OSError):
+        return False
 
 
 app = create_app()

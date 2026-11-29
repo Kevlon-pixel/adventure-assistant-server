@@ -10,8 +10,8 @@ up: ## Собрать и запустить сервер, базу, кэш и м
 down: ## Остановить все сервисы (данные сохраняются)
 	docker compose --profile routing down
 
-logs: ## Логи сервера
-	docker compose logs -f api
+logs: ## Логи сервера и фоновых задач
+	docker compose logs -f api worker
 
 osrm-data: ## Скачать карту региона и построить графы дорог для OSRM (один раз)
 	./scripts/prepare_osrm.sh

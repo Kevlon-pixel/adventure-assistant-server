@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from redis.asyncio import Redis
@@ -16,6 +17,8 @@ class Cache(Protocol):
     async def set_json(self, key: str, value: Any, ttl_s: int) -> None: ...
     async def incr(self, key: str) -> int: ...
     async def get_int(self, key: str) -> int: ...
+    async def hit(self, key: str, window_s: int) -> int: ...
+    async def ping(self) -> bool: ...
     async def close(self) -> None: ...
 
 
@@ -54,6 +57,24 @@ class RedisCache:
             return 0
         return int(raw) if raw is not None else 0
 
+    async def hit(self, key: str, window_s: int) -> int:
+        """Считает обращение и возвращает, сколько их было в текущем окне.
+        При сбое Redis возвращает 0: ограничение частоты не должно ронять вход."""
+        try:
+            count = int(await self._redis.incr(key))
+            if count == 1:
+                await self._redis.expire(key, window_s)
+            return count
+        except RedisError as exc:
+            log.warning("cache hit failed: %s", exc)
+            return 0
+
+    async def ping(self) -> bool:
+        try:
+            return bool(await self._redis.ping())
+        except RedisError:
+            return False
+
     async def close(self) -> None:
         await self._redis.aclose()
 
@@ -64,6 +85,7 @@ class MemoryCache:
     def __init__(self) -> None:
         self._data: dict[str, tuple[float, str]] = {}
         self._counters: dict[str, int] = {}
+        self._windows: dict[str, tuple[float, int]] = {}
 
     async def get_json(self, key: str) -> Any | None:
         item = self._data.get(key)
@@ -85,9 +107,21 @@ class MemoryCache:
     async def get_int(self, key: str) -> int:
         return self._counters.get(key, 0)
 
+    async def hit(self, key: str, window_s: int) -> int:
+        now = time.monotonic()
+        expires_at, count = self._windows.get(key, (0.0, 0))
+        if expires_at < now:
+            expires_at, count = now + window_s, 0
+        self._windows[key] = (expires_at, count + 1)
+        return count + 1
+
+    async def ping(self) -> bool:
+        return True
+
     async def close(self) -> None:
         self._data.clear()
         self._counters.clear()
+        self._windows.clear()
 
 
 _cache: Cache | None = None
@@ -121,3 +155,19 @@ async def catalog_key(suffix: str) -> str:
 
 async def invalidate_catalog() -> None:
     await get_cache().incr(CATALOG_VERSION_KEY)
+
+
+async def cached_catalog(suffix: str, compute: Callable[[], Awaitable[Any]]) -> Any:
+    """Ответ каталога из кэша, а при промахе — вычисленный и положенный в кэш.
+
+    `compute` возвращает значение, пригодное для JSON. Если он бросает исключение
+    (например, «не найдено»), в кэш ничего не попадает.
+    """
+    cache = get_cache()
+    key = await catalog_key(suffix)
+    hit = await cache.get_json(key)
+    if hit is not None:
+        return hit
+    value = await compute()
+    await cache.set_json(key, value, get_settings().catalog_cache_ttl_s)
+    return value

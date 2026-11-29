@@ -97,39 +97,37 @@ class PlacePage(BaseModel):
     total: int
 
 
-class PlaceCreate(BaseModel):
+class PlaceDetails(BaseModel):
+    """Необязательные сведения о месте — общие для создания и правки."""
+
+    description: str | None = None
+    address: str | None = Field(default=None, max_length=500)
+    city: str | None = Field(default=None, max_length=200)
+    opening_hours: str | None = Field(default=None, max_length=500)
+    website: str | None = Field(default=None, max_length=1000)
+    phone: str | None = Field(default=None, max_length=100)
+    wikipedia_url: str | None = Field(default=None, max_length=1000)
+    visit_duration_min: int | None = Field(default=None, ge=5, le=1440)
+    image_url: str | None = Field(default=None, max_length=1000)
+
+
+class PlaceCreate(PlaceDetails):
     name: str = Field(min_length=1, max_length=300)
     category: str
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
-    description: str | None = None
-    address: str | None = Field(default=None, max_length=500)
-    city: str | None = Field(default=None, max_length=200)
-    opening_hours: str | None = Field(default=None, max_length=500)
-    website: str | None = Field(default=None, max_length=1000)
-    phone: str | None = Field(default=None, max_length=100)
-    wikipedia_url: str | None = Field(default=None, max_length=1000)
-    visit_duration_min: int | None = Field(default=None, ge=5, le=1440)
     popularity: float = Field(default=0.3, ge=0, le=1)
-    image_url: str | None = Field(default=None, max_length=1000)
     images: list[str] = Field(default_factory=list, max_length=30)
     is_published: bool = True
 
 
-class PlaceUpdate(BaseModel):
+class PlaceUpdate(PlaceDetails):
+    """Правка места: меняются только присланные поля, явный null очищает поле."""
+
     name: str | None = Field(default=None, min_length=1, max_length=300)
     category: str | None = None
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
-    description: str | None = None
-    address: str | None = Field(default=None, max_length=500)
-    city: str | None = Field(default=None, max_length=200)
-    opening_hours: str | None = Field(default=None, max_length=500)
-    website: str | None = Field(default=None, max_length=1000)
-    phone: str | None = Field(default=None, max_length=100)
-    wikipedia_url: str | None = Field(default=None, max_length=1000)
-    visit_duration_min: int | None = Field(default=None, ge=5, le=1440)
     popularity: float | None = Field(default=None, ge=0, le=1)
-    image_url: str | None = Field(default=None, max_length=1000)
     images: list[str] | None = Field(default=None, max_length=30)
     is_published: bool | None = None

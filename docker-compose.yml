@@ -30,7 +30,8 @@ services:
 
   api:
     build: .
-    environment:
+    environment: &app-environment
+      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
       APP_DATABASE_URL: postgresql+asyncpg://planner:planner@db:5432/planner
       APP_REDIS_URL: redis://redis:6379/0
       APP_OSRM_FOOT_URL: http://osrm-foot:5000
@@ -41,7 +42,7 @@ services:
       APP_JWT_SECRET: ${APP_JWT_SECRET:-dev-secret-change-me-please-32bytes}
     ports:
       - "8000:8000"
-    volumes:
+    volumes: &app-volumes
       - media_data:/data/media
       # Секреты подключаются при запуске и не попадают в образ.
       - ./secrets:/run/secrets/planner:ro
@@ -49,6 +50,24 @@ services:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+    healthcheck:
+      # /health отвечает 503, когда база недоступна.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  # Фоновые задачи: напоминания о событиях и уборка изображений без ссылок.
+  # Тот же образ, другой процесс; схему базы к его запуску уже обновил api.
+  worker:
+    build: .
+    command: python -m app.worker
+    environment: *app-environment
+    volumes: *app-volumes
+    depends_on:
+      api:
         condition: service_healthy
 
   # Маршрутизация: по одному экземпляру OSRM на профиль. Данные готовит

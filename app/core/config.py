@@ -1,7 +1,13 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal, Self
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Секрет подписи токенов для разработки. Он лежит в открытом репозитории, поэтому
+# боевой сервер с ним запускаться не должен.
+DEV_JWT_SECRET = "dev-secret-change-me-please-32bytes"
 
 
 class Settings(BaseSettings):
@@ -9,14 +15,25 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_", extra="ignore")
 
+    # development — локальная разработка: послабления ниже допустимы.
+    # production — сервер, доступный извне: без своего секрета он не запустится.
+    environment: Literal["development", "production"] = "development"
+
     database_url: str = "postgresql+asyncpg://planner:planner@localhost:5433/planner"
     # Пустая строка отключает Redis: кэш становится внутрипроцессным (удобно в тестах).
     redis_url: str = "redis://localhost:6380/0"
 
-    jwt_secret: str = "dev-secret-change-me-please-32bytes"
+    jwt_secret: str = DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
     access_ttl_min: int = 30
     refresh_ttl_days: int = 30
+    # Сколько запросов входа, регистрации и обновления токенов разрешено за минуту
+    # с одного адреса и сколько попыток входа — на одну почту. 0 отключает ограничение.
+    auth_rate_limit_per_min: int = 20
+
+    # Сайты, которым браузер разрешит обращаться к API. Мобильному приложению это не нужно.
+    # В разработке список игнорируется: разрешены все.
+    cors_origins: list[str] = []
 
     # Адреса OSRM по профилям. Пустое значение — профиль считается по прямой.
     osrm_foot_url: str = ""
@@ -35,8 +52,20 @@ class Settings(BaseSettings):
     # Как часто сервер проверяет, не пора ли о чём-то напомнить, секунды.
     reminder_poll_s: int = 60
 
+    # Как часто удаляются изображения, на которые никто не ссылается, и сколько файл
+    # должен пролежать, прежде чем его можно удалить: фотографию загружают раньше, чем
+    # сохраняют заметку или место.
+    media_cleanup_interval_h: int = 24
+    media_orphan_grace_h: int = 24
+
     catalog_cache_ttl_s: int = 300
     route_cache_ttl_s: int = 7 * 24 * 3600
+
+    @model_validator(mode="after")
+    def refuse_dev_secret_in_production(self) -> Self:
+        if self.environment == "production" and self.jwt_secret == DEV_JWT_SECRET:
+            raise ValueError("APP_JWT_SECRET must be set in production: the default one is public")
+        return self
 
 
 @lru_cache

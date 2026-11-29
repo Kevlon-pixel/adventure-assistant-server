@@ -18,10 +18,11 @@ from dataclasses import dataclass
 from itertools import pairwise
 from math import ceil
 
+from app.core.types import Pace, Profile
 from app.services.geo import estimate_travel
 
 # Бюджет активного времени в день (осмотр плюс переезды), минуты.
-DAY_BUDGET_MIN = {"relaxed": 300, "normal": 420, "intense": 540}
+DAY_BUDGET_MIN = {Pace.relaxed: 300, Pace.normal: 420, Pace.intense: 540}
 
 # Место вне интересов не исключается, а сильно штрафуется: иначе при узких интересах
 # день останется пустым, хотя рядом есть знаковые объекты.
@@ -67,17 +68,17 @@ def interest_score(candidate: Candidate, interests: set[str]) -> float:
     return weight * (0.3 + 0.7 * candidate.popularity)
 
 
-def _travel_min(a: tuple[float, float], b: tuple[float, float], profile: str) -> float:
+def _travel_min(a: tuple[float, float], b: tuple[float, float], profile: Profile) -> float:
     return estimate_travel(a[0], a[1], b[0], b[1], profile)[1] / 60
 
 
-def _tour_minutes(start: tuple[float, float], order: list[Candidate], profile: str) -> float:
+def _tour_minutes(start: tuple[float, float], order: list[Candidate], profile: Profile) -> float:
     """Суммарное время переездов по замкнутому маршруту старт → места → старт."""
     points = [start, *[(c.lat, c.lon) for c in order], start]
     return sum(_travel_min(a, b, profile) for a, b in pairwise(points))
 
 
-def two_opt(start: tuple[float, float], order: list[Candidate], profile: str) -> list[Candidate]:
+def two_opt(start: tuple[float, float], order: list[Candidate], profile: Profile) -> list[Candidate]:
     """Улучшает порядок обхода: разворачивает отрезки маршрута, пока это сокращает путь."""
     best = list(order)
     best_cost = _tour_minutes(start, best, profile)
@@ -99,7 +100,7 @@ def _pick_day(
     pool: list[Candidate],
     scores: dict[uuid.UUID, float],
     budget_min: float,
-    profile: str,
+    profile: Profile,
 ) -> list[Candidate]:
     picked: list[Candidate] = []
     per_category: Counter[str] = Counter()
@@ -134,7 +135,7 @@ def _pick_day(
     return picked
 
 
-def _schedule(start: tuple[float, float], order: list[Candidate], profile: str) -> DayPlan:
+def _schedule(start: tuple[float, float], order: list[Candidate], profile: Profile) -> DayPlan:
     stops: list[Stop] = []
     clock = 0.0
     distance_total = 0.0
@@ -167,8 +168,8 @@ def build_plan(
     interests: set[str],
     days: int,
     start: tuple[float, float],
-    profile: str,
-    pace: str,
+    profile: Profile,
+    pace: Pace,
 ) -> list[DayPlan]:
     """Раскладывает места по дням. Возвращает ровно `days` дней; день может оказаться пустым,
     если подходящих мест в досягаемости не осталось."""

@@ -14,6 +14,10 @@ class Role(enum.StrEnum):
     admin = "admin"
 
 
+# Каталог правят модераторы и администраторы.
+CATALOG_EDITOR_ROLES = (Role.moderator, Role.admin)
+
+
 class User(TimestampMixin, Base):
     __tablename__ = "users"
 
@@ -28,3 +32,7 @@ class User(TimestampMixin, Base):
     interests: Mapped[list[str]] = mapped_column(
         ARRAY(String(50)), default=list, server_default="{}", nullable=False
     )
+
+    @property
+    def can_edit_catalog(self) -> bool:
+        return self.role in CATALOG_EDITOR_ROLES

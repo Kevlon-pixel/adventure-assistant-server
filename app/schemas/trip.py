@@ -81,14 +81,3 @@ class SyncResponse(BaseModel):
     # Места, на которые ссылаются вернувшиеся пункты: клиент сохраняет их для офлайна.
     places: list[PlaceOut]
     rejected: list[SyncRejection]
-
-
-class TripSummary(TripData):
-    items_count: int
-
-
-class TripDetail(BaseModel):
-    trip: TripData
-    items: list[TripItemData]
-    notes: list[TripNoteData]
-    places: list[PlaceOut]

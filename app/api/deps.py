@@ -1,46 +1,26 @@
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import get_cache
+from app.core.config import get_settings
 from app.core.db import get_session
 from app.core.security import decode_token
-from app.models.user import Role, User
+from app.models.user import CATALOG_EDITOR_ROLES, Role, User
 
 _bearer = HTTPBearer(auto_error=False)
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
-async def get_current_user(
-    session: SessionDep,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
-) -> User:
-    unauthorized = HTTPException(
-        status.HTTP_401_UNAUTHORIZED,
-        "Invalid or expired token",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    if credentials is None:
-        raise unauthorized
-    user_id = decode_token(credentials.credentials, "access")
-    if user_id is None:
-        raise unauthorized
-    user = await session.get(User, user_id)
-    if user is None:
-        raise unauthorized
-    return user
+Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]
 
 
-CurrentUser = Annotated[User, Depends(get_current_user)]
-
-
-async def get_optional_user(
-    session: SessionDep,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
-) -> User | None:
-    """Каталог открыт без входа, но модератору показываются и неопубликованные места."""
+async def get_optional_user(session: SessionDep, credentials: Credentials) -> User | None:
+    """Пользователь по токену доступа либо None, если токена нет или он не действует.
+    Каталог открыт без входа, но модератору показываются и неопубликованные места."""
     if credentials is None:
         return None
     user_id = decode_token(credentials.credentials, "access")
@@ -48,6 +28,19 @@ async def get_optional_user(
 
 
 OptionalUser = Annotated[User | None, Depends(get_optional_user)]
+
+
+async def get_current_user(user: OptionalUser) -> User:
+    if user is None:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 def require_roles(*roles: Role):
@@ -60,5 +53,25 @@ def require_roles(*roles: Role):
 
 
 # Каталог правят модераторы и администраторы; пользователями управляет только администратор.
-CatalogEditor = Annotated[User, Depends(require_roles(Role.moderator, Role.admin))]
+CatalogEditor = Annotated[User, Depends(require_roles(*CATALOG_EDITOR_ROLES))]
 AdminUser = Annotated[User, Depends(require_roles(Role.admin))]
+
+RATE_WINDOW_S = 60
+
+
+async def enforce_rate_limit(key: str) -> None:
+    """Отказывает, если по этому ключу за минуту набралось больше разрешённого."""
+    limit = get_settings().auth_rate_limit_per_min
+    if limit <= 0:
+        return
+    if await get_cache().hit(f"rate:{key}", RATE_WINDOW_S) > limit:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many attempts, try again in a minute",
+            headers={"Retry-After": str(RATE_WINDOW_S)},
+        )
+
+
+async def limit_by_address(request: Request) -> None:
+    """Ограничение частоты по адресу клиента — от перебора паролей и массовой регистрации."""
+    await enforce_rate_limit(f"ip:{request.client.host if request.client else 'unknown'}")

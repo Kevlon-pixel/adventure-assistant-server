@@ -4,6 +4,7 @@
 заданного времени, и отправляет напоминание на каждое устройство владельца поездки.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 
@@ -31,6 +32,11 @@ _DUE_QUERY = text(
     LEFT JOIN places p ON p.id = i.place_id
     WHERE i.deleted_at IS NULL
       AND t.deleted_at IS NULL
+      -- Грубый отбор по датам: без него каждая проверка считала бы момент начала для всех
+      -- пунктов всех поездок, включая давно прошедшие. Запас в сутки покрывает любой пояс.
+      AND t.start_date <= :day_to
+      AND t.end_date >= :day_from
+      AND (t.start_date + i.day_index) BETWEEN :day_from AND :day_to
       AND i.start_time IS NOT NULL
       AND COALESCE(p.name, i.custom_title) IS NOT NULL
       AND {_EVENT_AT} > :now
@@ -44,6 +50,22 @@ _DUE_QUERY = text(
 )
 
 
+# Сколько уведомлений отправляется одновременно.
+SEND_CONCURRENCY = 10
+
+_DAY = timedelta(days=1)
+
+
+async def _claim(session: AsyncSession, key: dict) -> bool:
+    """Ставит отметку «напоминание отправлено» и сразу фиксирует её. Если серверов
+    несколько, напоминание отправит только тот, кто успел поставить отметку первым."""
+    claimed = await session.execute(
+        insert(ReminderSent).values(**key).on_conflict_do_nothing().returning(ReminderSent.item_id)
+    )
+    await session.commit()
+    return claimed.first() is not None
+
+
 async def send_due_reminders(
     session: AsyncSession, sender: PushSender, now: datetime, lead: timedelta
 ) -> int:
@@ -51,36 +73,53 @@ async def send_due_reminders(
 
     Уже начавшиеся события пропускаются: напоминать о них поздно. Возвращает число
     отправленных уведомлений."""
-    rows = (await session.execute(_DUE_QUERY, {"now": now, "horizon": now + lead})).mappings().all()
-    sent = 0
+    horizon = now + lead
+    params = {
+        "now": now,
+        "horizon": horizon,
+        "day_from": (now - _DAY).date(),
+        "day_to": (horizon + _DAY).date(),
+    }
+    rows = (await session.execute(_DUE_QUERY, params)).mappings().all()
+
+    # Отметка ставится до отправки: так напоминание не уйдёт дважды.
+    due = []
     for row in rows:
         key = {"item_id": row["item_id"], "device_id": row["device_id"], "event_at": row["event_at"]}
-        # Отметка ставится до отправки и фиксируется сразу: если серверов несколько,
-        # напоминание отправит только тот, кто успел поставить отметку первым.
-        claimed = await session.execute(
-            insert(ReminderSent).values(**key).on_conflict_do_nothing().returning(ReminderSent.item_id)
-        )
-        await session.commit()
-        if claimed.first() is None:
-            continue
+        if await _claim(session, key):
+            due.append((row, key))
 
-        result = await sender.send(
-            row["token"],
-            {
-                "type": "item_reminder",
-                "item_id": str(row["item_id"]),
-                "trip_id": str(row["trip_id"]),
-                "title": row["title"],
-                "body": f"Начало в {row['start_time']:%H:%M} · {row['trip_title']}",
-            },
-            ttl_s=int((row["event_at"] - now).total_seconds()),
-        )
+    # Отправка идёт одновременно: одно зависшее устройство не задерживает остальные.
+    limit = asyncio.Semaphore(SEND_CONCURRENCY)
+
+    async def send(row) -> SendResult:
+        async with limit:
+            try:
+                return await sender.send(
+                    row["token"],
+                    {
+                        "type": "item_reminder",
+                        "item_id": str(row["item_id"]),
+                        "trip_id": str(row["trip_id"]),
+                        "title": row["title"],
+                        "body": f"Начало в {row['start_time']:%H:%M} · {row['trip_title']}",
+                    },
+                    ttl_s=int((row["event_at"] - now).total_seconds()),
+                )
+            except Exception:
+                # Сбой одной отправки не должен срывать остальные.
+                log.exception("reminder send failed")
+                return SendResult.failed
+
+    results = await asyncio.gather(*(send(row) for row, _ in due))
+
+    sent = 0
+    for (row, key), result in zip(due, results, strict=True):
         if result is SendResult.sent:
             sent += 1
         elif result is SendResult.unregistered:
             # На это устройство больше ничего не дойдёт — забываем его.
             await session.execute(delete(Device).where(Device.id == row["device_id"]))
-            await session.commit()
         else:
             # Временный сбой: отметка снимается, при следующей проверке попробуем снова.
             await session.execute(
@@ -90,5 +129,5 @@ async def send_due_reminders(
                     ReminderSent.event_at == key["event_at"],
                 )
             )
-            await session.commit()
+    await session.commit()
     return sent

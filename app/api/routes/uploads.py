@@ -1,12 +1,20 @@
+import uuid
+
 from fastapi import APIRouter, HTTPException, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.api.deps import CurrentUser
 from app.core.config import get_settings
-from app.services.storage import InvalidImageError, save_image
+from app.services.storage import InvalidImageError, media_file, save_image
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
+# Изображения отдаются по тому же адресу, что записан в заметках и местах: /media/...
+media_router = APIRouter(tags=["uploads"])
+
+# Файл по этому адресу не меняется никогда — устройство может хранить его сколько угодно.
+MEDIA_CACHE = "private, max-age=31536000, immutable"
 
 
 class UploadOut(BaseModel):
@@ -27,3 +35,13 @@ async def upload_image(file: UploadFile, user: CurrentUser) -> UploadOut:
     except InvalidImageError as exc:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from None
     return UploadOut(url=url)
+
+
+@media_router.get("/{owner_id}/{filename}", response_class=FileResponse)
+async def get_media(owner_id: uuid.UUID, filename: str, _: CurrentUser) -> FileResponse:
+    """Загруженное изображение. Отдаётся только вошедшему пользователю: фотографии заметок
+    личные, и ссылку, попавшую наружу, без токена открыть нельзя."""
+    path = media_file(owner_id, filename)
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Image not found")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": MEDIA_CACHE})

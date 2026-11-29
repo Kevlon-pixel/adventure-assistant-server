@@ -11,9 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import get_cache
 from app.core.config import get_settings
+from app.core.types import Profile
 from app.models.trip import Route
 from app.schemas.catalog import GeoPoint
-from app.schemas.routing import LineString, Profile, RouteLeg, RouteOut
+from app.schemas.routing import LineString, RouteLeg, RouteOut
 from app.services.geo import estimate_travel
 
 log = logging.getLogger("planner.routing")
@@ -78,7 +79,7 @@ def straight_line_route(profile: Profile, points: list[GeoPoint]) -> RouteOut:
     """Запасной вариант: отрезки по прямой с оценкой длины и времени."""
     legs = []
     for a, b in pairwise(points):
-        distance_m, duration_s = estimate_travel(a.lat, a.lon, b.lat, b.lon, profile.value)
+        distance_m, duration_s = estimate_travel(a.lat, a.lon, b.lat, b.lon, profile)
         legs.append(RouteLeg(distance_m=round(distance_m, 1), duration_s=round(duration_s, 1)))
     return RouteOut(
         profile=profile,
