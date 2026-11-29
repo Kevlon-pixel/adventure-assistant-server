@@ -1,0 +1,68 @@
+name: planner
+
+services:
+  db:
+    build: ./docker/db
+    environment:
+      POSTGRES_USER: planner
+      POSTGRES_PASSWORD: planner
+      POSTGRES_DB: planner
+    ports:
+      # 5432 и 6379 на хосте часто заняты локальными postgres/redis, поэтому сдвигаем.
+      - "5433:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner -d planner"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    environment:
+      APP_DATABASE_URL: postgresql+asyncpg://planner:planner@db:5432/planner
+      APP_REDIS_URL: redis://redis:6379/0
+      APP_OSRM_FOOT_URL: http://osrm-foot:5000
+      APP_OSRM_CAR_URL: http://osrm-car:5000
+      APP_MEDIA_DIR: /data/media
+      APP_JWT_SECRET: ${APP_JWT_SECRET:-dev-secret-change-me-please-32bytes}
+    ports:
+      - "8000:8000"
+    volumes:
+      - media_data:/data/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Маршрутизация: по одному экземпляру OSRM на профиль. Данные готовит
+  # scripts/prepare_osrm.sh; без них API работает, но отдаёт приближённые маршруты.
+  osrm-foot:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["routing"]
+    command: osrm-routed --algorithm mld --max-table-size 500 /data/foot/region.osrm
+    volumes:
+      - ./osrm-data:/data:ro
+
+  osrm-car:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["routing"]
+    command: osrm-routed --algorithm mld --max-table-size 500 /data/car/region.osrm
+    volumes:
+      - ./osrm-data:/data:ro
+
+volumes:
+  db_data:
+  media_data:
