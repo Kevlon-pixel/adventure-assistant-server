@@ -20,11 +20,11 @@
 | `GET /admin/users` | admin | Список пользователей |
 | `PATCH /admin/users/{id}/role` | admin | Смена роли |
 | `GET /categories` | все | Справочник категорий |
-| `POST`, `PATCH`, `DELETE /categories[/{id}]` | moderator, admin | Правка категорий |
+| `POST`, `PATCH`, `DELETE /categories[/{id}]` | moderator, admin | Правка категорий. Новая категория встаёт в конец списка; категорию, в которой есть места, удалить нельзя (409) |
 | `GET /cities` | все | Города с местами каталога |
 | `GET /places` | все | Поиск по каталогу |
 | `GET /places/{id}` | все | Карточка места |
-| `POST`, `PATCH`, `DELETE /places[/{id}]` | moderator, admin | Правка каталога |
+| `POST`, `PATCH`, `DELETE /places[/{id}]` | moderator, admin | Правка каталога. `PATCH` меняет только присланные поля; явный `null` очищает поле. Правленое место импорт каталога больше не перезаписывает |
 | `POST /sync` | вход | Синхронизация поездок |
 | `GET /trips`, `GET /trips/{id}` | вход | Чтение своих поездок |
 | `POST /routes` | вход | Маршрут через точки |

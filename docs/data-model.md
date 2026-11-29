@@ -35,7 +35,7 @@ erDiagram
         float popularity "от 0 до 1"
         int visit_duration_min
         bool is_published
-        string source "osm | manual"
+        string source "osm | wikidata | manual"
         string osm_type
         bigint osm_id
     }
@@ -96,7 +96,10 @@ erDiagram
   поверхности Земли. На столбце индекс GiST.
 - На `places.name` — триграммный индекс GIN для поиска по подстроке.
 - `(osm_type, osm_id)` уникальны: по ним повторный импорт каталога обновляет
-  записи, а не создаёт дубли.
+  записи, а не создаёт дубли. Место из Wikidata опознаётся по `wikidata_id`.
+- `places.source` — происхождение: `osm` и `wikidata` — импорт из открытых
+  данных, `manual` — место добавил или правил модератор. Импорт распоряжается
+  только первыми двумя.
 - Пункт расписания — либо место каталога (`place_id`), либо своя точка
   (`custom_title`, `custom_lat`, `custom_lon`).
 - При удалении места из каталога `trip_items.place_id` обнуляется, пункт

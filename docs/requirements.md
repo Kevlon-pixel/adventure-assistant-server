@@ -13,11 +13,11 @@
 | PostgreSQL и PostGIS | Сделано | `docker/db/`, `app/models/` |
 | Хранение пользователей, мест, маршрутов и поездок | Сделано | `app/models/` |
 | API поиска объектов и построения маршрутов | Сделано | `app/api/routes/catalog.py`, `app/api/routes/routing.py` |
-| Каталог достопримечательностей | Сделано: 840 мест Калининградской области | `data/`, `scripts/fetch_osm.py` |
+| Каталог достопримечательностей | Сделано: 759 мест Калининградской области | `data/`, `scripts/fetch_osm.py`, `scripts/catalog_rules.py` |
 | Интеллектуальный модуль рекомендаций | Сделано: подбор маршрута по дням и подборка мест рядом | `app/services/recommender.py` |
 | Синхронизация пользовательских маршрутов | Сделано | `app/services/sync.py` |
 | Загрузка изображений | Сделано | `app/api/routes/uploads.py`, `app/services/storage.py` |
-| Ролевое управление каталогом | Сделано: роли user, moderator, admin; правка каталога через API | `app/api/deps.py`, `app/api/routes/catalog.py`, `app/api/routes/users.py` |
+| Ролевое управление каталогом | Сделано: роли user, moderator, admin; правка каталога через API, экран модератора — в приложении | `app/api/deps.py`, `app/api/routes/catalog.py`, `app/api/routes/users.py` |
 | Кэширование часто используемых данных | Сделано: Redis | `app/core/cache.py`, `app/services/routing.py` |
 
 Сверх перечисленного сервер отправляет напоминания о событиях push-уведомлениями
