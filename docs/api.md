@@ -35,8 +35,8 @@
 Вне `/api/v1`: `GET /health` — проверка, что сервер жив; `/media/...` — раздача
 загруженных изображений.
 
-Приложение пока не использует `/trips`, `/recommendations/places`,
-`/uploads/images` и `/admin/*`.
+Приложение пока не использует `/trips`, `/recommendations/places` и
+`/admin/*`.
 
 ### Поиск по каталогу
 
