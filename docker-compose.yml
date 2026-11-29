@@ -36,11 +36,15 @@ services:
       APP_OSRM_FOOT_URL: http://osrm-foot:5000
       APP_OSRM_CAR_URL: http://osrm-car:5000
       APP_MEDIA_DIR: /data/media
+      # Ключ Firebase для push-уведомлений; без файла сервер работает, но не напоминает.
+      APP_FIREBASE_CREDENTIALS_FILE: /run/secrets/planner/firebase-service-account.json
       APP_JWT_SECRET: ${APP_JWT_SECRET:-dev-secret-change-me-please-32bytes}
     ports:
       - "8000:8000"
     volumes:
       - media_data:/data/media
+      # Секреты подключаются при запуске и не попадают в образ.
+      - ./secrets:/run/secrets/planner:ro
     depends_on:
       db:
         condition: service_healthy

@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     max_upload_mb: int = 10
     image_max_side_px: int = 2048
 
+    # Файл ключа сервисного аккаунта Firebase. Пусто или файла нет — уведомления не отправляются.
+    firebase_credentials_file: str = ""
+    # За сколько минут до начала пункта расписания отправляется напоминание.
+    reminder_lead_min: int = 30
+    # Как часто сервер проверяет, не пора ли о чём-то напомнить, секунды.
+    reminder_poll_s: int = 60
+
     catalog_cache_ttl_s: int = 300
     route_cache_ttl_s: int = 7 * 24 * 3600
 
