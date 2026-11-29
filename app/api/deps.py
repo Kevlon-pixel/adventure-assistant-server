@@ -59,9 +59,11 @@ AdminUser = Annotated[User, Depends(require_roles(Role.admin))]
 RATE_WINDOW_S = 60
 
 
-async def enforce_rate_limit(key: str) -> None:
-    """Отказывает, если по этому ключу за минуту набралось больше разрешённого."""
-    limit = get_settings().auth_rate_limit_per_min
+async def enforce_rate_limit(key: str, limit: int | None = None) -> None:
+    """Отказывает, если по этому ключу за минуту набралось больше разрешённого.
+    [limit] по умолчанию — предел для входа и регистрации."""
+    if limit is None:
+        limit = get_settings().auth_rate_limit_per_min
     if limit <= 0:
         return
     if await get_cache().hit(f"rate:{key}", RATE_WINDOW_S) > limit:
@@ -72,6 +74,17 @@ async def enforce_rate_limit(key: str) -> None:
         )
 
 
+def _client_address(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 async def limit_by_address(request: Request) -> None:
     """Ограничение частоты по адресу клиента — от перебора паролей и массовой регистрации."""
-    await enforce_rate_limit(f"ip:{request.client.host if request.client else 'unknown'}")
+    await enforce_rate_limit(f"ip:{_client_address(request)}")
+
+
+async def limit_guests(request: Request, user: OptionalUser) -> None:
+    """Ограничение частоты для запросов без входа: гость пользуется маршрутами и подбором
+    плана наравне с вошедшим, но безымянных запросов с одного адреса не должно быть сколько угодно."""
+    if user is None:
+        await enforce_rate_limit(f"guest:{_client_address(request)}", get_settings().guest_rate_limit_per_min)

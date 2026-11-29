@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
@@ -23,6 +23,9 @@ class Device(TimestampMixin, Base):
     # хранится без пояса — «10:30 по местному», и перевести его в момент времени можно,
     # только зная, где находится устройство.
     timezone: Mapped[str] = mapped_column(String(64), nullable=False)
+    # За сколько минут до начала пункта напоминать на этом устройстве; пусто — срок
+    # по умолчанию из настроек сервера.
+    reminder_lead_min: Mapped[int | None] = mapped_column(Integer)
 
 
 class ReminderSent(Base):

@@ -12,6 +12,7 @@ from sqlalchemy import delete, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.types import MAX_REMINDER_LEAD_MIN
 from app.models.device import Device, ReminderSent
 from app.services.push import PushSender, SendResult
 
@@ -40,7 +41,8 @@ _DUE_QUERY = text(
       AND i.start_time IS NOT NULL
       AND COALESCE(p.name, i.custom_title) IS NOT NULL
       AND {_EVENT_AT} > :now
-      AND {_EVENT_AT} <= :horizon
+      -- Срок у каждого устройства свой; не задан — срок по умолчанию.
+      AND {_EVENT_AT} <= :now + COALESCE(d.reminder_lead_min, :lead_min) * interval '1 minute'
       AND NOT EXISTS (
           SELECT 1 FROM reminders_sent r
           WHERE r.item_id = i.id AND r.device_id = d.id AND r.event_at = {_EVENT_AT}
@@ -69,16 +71,17 @@ async def _claim(session: AsyncSession, key: dict) -> bool:
 async def send_due_reminders(
     session: AsyncSession, sender: PushSender, now: datetime, lead: timedelta
 ) -> int:
-    """Отправляет напоминания о событиях, которые начнутся в ближайшие `lead`.
+    """Отправляет напоминания о событиях, до начала которых осталось не больше срока,
+    выбранного на устройстве, а если он не выбран — не больше `lead`.
 
     Уже начавшиеся события пропускаются: напоминать о них поздно. Возвращает число
     отправленных уведомлений."""
-    horizon = now + lead
     params = {
         "now": now,
-        "horizon": horizon,
+        "lead_min": int(lead.total_seconds() // 60),
         "day_from": (now - _DAY).date(),
-        "day_to": (horizon + _DAY).date(),
+        # Грубый отбор по датам рассчитан на самый большой срок, какой можно выбрать.
+        "day_to": (now + timedelta(minutes=MAX_REMINDER_LEAD_MIN) + _DAY).date(),
     }
     rows = (await session.execute(_DUE_QUERY, params)).mappings().all()
 

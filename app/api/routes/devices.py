@@ -13,7 +13,11 @@ router = APIRouter(prefix="/devices", tags=["devices"])
 async def register_device(body: DeviceIn, user: CurrentUser, session: SessionDep) -> Response:
     """Запоминает устройство для push-уведомлений. Повторный вызов обновляет запись."""
     statement = insert(Device).values(
-        user_id=user.id, token=body.token, platform=body.platform, timezone=body.timezone
+        user_id=user.id,
+        token=body.token,
+        platform=body.platform,
+        timezone=body.timezone,
+        reminder_lead_min=body.reminder_lead_min,
     )
     # Токен принадлежит установке приложения, а не человеку: если на том же телефоне вошёл
     # другой пользователь, устройство переходит к нему, и прежнему уведомления туда не идут.
@@ -23,6 +27,7 @@ async def register_device(body: DeviceIn, user: CurrentUser, session: SessionDep
             "user_id": statement.excluded.user_id,
             "platform": statement.excluded.platform,
             "timezone": statement.excluded.timezone,
+            "reminder_lead_min": statement.excluded.reminder_lead_min,
             "updated_at": func.now(),
         },
     )

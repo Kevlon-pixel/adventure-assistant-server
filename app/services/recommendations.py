@@ -63,9 +63,14 @@ async def nearby_places(
     return [NearbyPlace(*row) for row in (await session.execute(query)).all()]
 
 
-async def recommend_plan(session: AsyncSession, user: User, request: PlanRequest) -> PlanOut:
-    """Предварительный маршрут по дням с учётом интересов, длительности и расстояний."""
-    interests = set(request.interests if request.interests is not None else user.interests)
+async def recommend_plan(session: AsyncSession, user: User | None, request: PlanRequest) -> PlanOut:
+    """Предварительный маршрут по дням с учётом интересов, длительности и расстояний.
+
+    Интересы берутся из запроса, а если их там нет — из профиля. У гостя профиля нет:
+    без интересов в запросе план строится только по известности мест.
+    """
+    saved = user.interests if user is not None else []
+    interests = set(request.interests if request.interests is not None else saved)
     radius_km = request.radius_km or DEFAULT_RADIUS_KM[request.profile]
     nearby = await nearby_places(
         session, request.start.lat, request.start.lon, radius_km, request.exclude_place_ids

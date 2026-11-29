@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import CurrentUser, OptionalUser, SessionDep, limit_guests
 from app.schemas.catalog import PlaceOut
 from app.schemas.routing import PlanOut, PlanRequest, RouteOut, RouteRequest
 from app.services import recommendations
@@ -9,14 +9,18 @@ from app.services.routing import build_route
 router = APIRouter(tags=["routing"])
 
 
-@router.post("/routes", response_model=RouteOut)
-async def create_route(body: RouteRequest, _: CurrentUser, session: SessionDep) -> RouteOut:
+# Маршрут и подбор плана доступны без входа: приложением можно пользоваться гостем,
+# поездки которого лежат только на устройстве.
+
+
+@router.post("/routes", response_model=RouteOut, dependencies=[Depends(limit_guests)])
+async def create_route(body: RouteRequest, session: SessionDep) -> RouteOut:
     """Маршрут через точки в заданном порядке."""
     return await build_route(session, body.profile, body.points)
 
 
-@router.post("/recommendations/plan", response_model=PlanOut)
-async def recommend_plan(body: PlanRequest, user: CurrentUser, session: SessionDep) -> PlanOut:
+@router.post("/recommendations/plan", response_model=PlanOut, dependencies=[Depends(limit_guests)])
+async def recommend_plan(body: PlanRequest, user: OptionalUser, session: SessionDep) -> PlanOut:
     """Предварительный маршрут по дням. План не сохраняется: приложение показывает его
     пользователю и превращает в поездку."""
     return await recommendations.recommend_plan(session, user, body)

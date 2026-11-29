@@ -17,6 +17,11 @@ class Category(Base):
     # Сколько минут в среднем занимает посещение — запасное значение для мест без своей оценки.
     default_visit_min: Mapped[int] = mapped_column(Integer, default=60, server_default="60", nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # Группа, в которой категорию показывает приложение: город, культура, природа, прочее.
+    # Столбец назван иначе, чем поле: «group» в SQL — служебное слово.
+    group: Mapped[str] = mapped_column(
+        "group_slug", String(20), default="other", server_default="other", nullable=False
+    )
 
 
 class Place(TimestampMixin, Base):

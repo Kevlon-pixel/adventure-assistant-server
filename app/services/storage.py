@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -56,6 +56,13 @@ def media_file(owner_id: uuid.UUID, filename: str) -> Path | None:
         return None
     path = get_settings().media_dir / str(owner_id) / filename
     return path if path.is_file() else None
+
+
+async def is_catalog_image(session: AsyncSession, url: str) -> bool:
+    """Показано ли изображение в опубликованном месте каталога. Такие открыты всем,
+    как и сам каталог; остальные — личные фотографии заметок."""
+    shown = or_(Place.image_url == url, Place.images.contains([url]))
+    return bool(await session.scalar(select(exists().where(Place.is_published.is_(True), shown))))
 
 
 async def referenced_media(session: AsyncSession) -> set[str]:
