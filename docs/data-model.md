@@ -9,6 +9,9 @@ erDiagram
     trips ||--o{ trip_notes : ""
     places ||--o{ trip_items : ""
     trip_items ||--o{ trip_notes : ""
+    destinations ||--o{ areas : ""
+    areas }o--o{ places : "area_places"
+    areas }o--o{ hotels : "area_hotels"
 
     users {
         uuid id PK
@@ -39,6 +42,8 @@ erDiagram
         string source "osm | wikidata | manual"
         string osm_type
         bigint osm_id
+        bool from_file "ведёт файл региона"
+        timestamptz removed_at "убрано модератором"
     }
     trips {
         uuid id PK "выдаёт устройство"
@@ -46,6 +51,8 @@ erDiagram
         string title
         date start_date
         date end_date
+        jsonb destinations "города и точки старта"
+        string travel_profile "foot | car, пусто — не выбран"
         timestamptz updated_at "время правки на устройстве"
         timestamptz deleted_at
         bigint server_seq
@@ -80,6 +87,39 @@ erDiagram
         float duration_s
         geography geometry "LineString"
         jsonb legs
+        string source "own | external"
+        string map_version "версия карты своего OSRM"
+        timestamptz expires_at
+    }
+    areas {
+        uuid id PK
+        string key UK "город справочника либо точка с названием"
+        int destination_id FK
+        geography location "Point"
+        float radius_km
+        string status "pending | loading | ready | failed"
+        timestamptz loaded_at
+        timestamptz next_attempt_at "очередь"
+        uuid lease_token "кто загружает"
+        timestamptz lease_until
+    }
+    hotels {
+        uuid id PK
+        string name
+        string kind
+        geography location "Point"
+        int stars
+        string osm_type
+        bigint osm_id
+    }
+    destinations {
+        int id PK "номер GeoNames"
+        string name
+        string name_ru
+        string region
+        string country
+        geography location "Point"
+        int population
     }
 ```
 
@@ -92,7 +132,12 @@ erDiagram
   умолчанию из настроек сервера);
 - `reminders_sent` — отметки об отправленных напоминаниях; ключ — пункт,
   устройство и момент события. Подробнее о напоминаниях — в
-  [reminders.md](reminders.md).
+  [reminders.md](reminders.md);
+- `destination_names` — названия городов на всех языках в виде для поиска.
+  Внешнего ключа нет намеренно: строк очень много, и загрузка справочника каждый
+  раз переписывает таблицу целиком;
+- `source_slots` — время, раньше которого к открытому источнику обращаться
+  нельзя; общее для всех процессов.
 
 Полный список полей — в `models/`. Особенности:
 
@@ -106,10 +151,15 @@ erDiagram
 - `places.source` — происхождение: `osm` и `wikidata` — импорт из открытых
   данных, `manual` — место добавил или правил модератор. Импорт распоряжается
   только первыми двумя.
+- `places.removed_at` — место убрал модератор: строка скрыта и не даёт загрузкам
+  его вернуть.
+- `trips.destinations` — снимок на момент выбора, без внешних ключей: обновление
+  справочников поездку не меняет.
 - Пункт расписания — либо место каталога (`place_id`), либо своя точка
   (`custom_title`, `custom_lat`, `custom_lon`).
-- При удалении места из каталога `trip_items.place_id` обнуляется, пункт
-  остаётся.
+- Место, стоящее в поездке, не удаляется, а скрывается. В пунктах удалённых
+  поездок ссылку на удалённое место заменяют его название и координаты: поездку
+  может вернуть более поздняя правка.
 - `routes` уникальны по `(profile, waypoints_hash)`.
 
 Схему создают миграции Alembic (`alembic/versions/`):
@@ -120,4 +170,13 @@ erDiagram
 - `0003` — устройства и отметки об отправленных напоминаниях;
 - `0004` — входы пользователей;
 - `0005` — группа категории и группы базового справочника;
-- `0006` — срок напоминания у устройства.
+- `0006` — срок напоминания у устройства;
+- `0007` — справочник городов;
+- `0008` — области, отели и очередь к источникам, `places.from_file`;
+- `0009` — города поездки;
+- `0010` — источник и срок маршрута; таблица `routes` очищается;
+- `0011` — версия карты маршрута;
+- `0012` — убранные места; исправляет пустые галереи и интересы к удалённым
+  категориям;
+- `0013` — способ передвижения в поездке;
+- `0014` — индекс пунктов по месту.

@@ -5,20 +5,23 @@
 планы поездок. Здесь — требования задания к серверной части; требования к
 клиентской части описаны в репозитории приложения.
 
-Состояние на 29.11.2026.
+Состояние на 26.12.2026.
 
 | Требование | Состояние | Где |
 |---|---|---|
 | Сервер на FastAPI или NestJS | Сделано: FastAPI | `app/` |
 | PostgreSQL и PostGIS | Сделано | `docker/db/`, `app/models/` |
 | Хранение пользователей, мест, маршрутов и поездок | Сделано | `app/models/` |
-| API поиска объектов и построения маршрутов | Сделано | `app/api/routes/catalog.py`, `app/api/routes/routing.py` |
-| Каталог достопримечательностей | Сделано: 759 мест Калининградской области | `data/`, `scripts/fetch_osm.py`, `scripts/catalog_rules.py` |
-| Интеллектуальный модуль рекомендаций | Сделано: подбор маршрута по дням и подборка мест рядом | `app/services/recommender.py` |
+| API поиска объектов и построения маршрутов | Сделано: каталог и отели любого города, справочник городов мира, маршруты по всему миру | `app/api/routes/catalog.py`, `app/api/routes/areas.py`, `app/api/routes/destinations.py`, `app/api/routes/routing.py` |
+| Каталог достопримечательностей | Сделано: 759 мест Калининградской области из файла, места остальных городов загружаются по запросу | `data/`, `app/services/catalog_rules.py`, `app/services/area_loader.py` |
+| Интеллектуальный модуль рекомендаций | Сделано: план поездки по нескольким городам, подбор по дням от одной точки и подборка мест рядом | `app/services/recommender.py`, `app/services/recommendations.py` |
 | Синхронизация пользовательских маршрутов | Сделано | `app/services/sync.py` |
 | Загрузка изображений | Сделано | `app/api/routes/uploads.py`, `app/services/storage.py` |
 | Ролевое управление каталогом | Сделано: роли user, moderator, admin; правка каталога через API, экран модератора — в приложении | `app/api/deps.py`, `app/api/routes/catalog.py`, `app/api/routes/users.py` |
 | Кэширование часто используемых данных | Сделано: Redis | `app/core/cache.py`, `app/services/routing.py` |
 
 Сверх перечисленного сервер отправляет напоминания о событиях push-уведомлениями
-через Firebase Cloud Messaging — см. [reminders.md](reminders.md).
+через Firebase Cloud Messaging — см. [reminders.md](reminders.md) — и определяет
+адрес точки на карте — см. [destinations.md](destinations.md#адрес-точки).
+
+Общественный транспорт план и маршруты не учитывают.

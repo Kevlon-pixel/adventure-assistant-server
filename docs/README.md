@@ -14,11 +14,13 @@
 | [decisions.md](decisions.md) | Принятые решения с обоснованием |
 | [data-model.md](data-model.md) | Таблицы базы и миграции |
 | [api.md](api.md) | Запросы, поиск по каталогу, вход и роли, изображения |
+| [destinations.md](destinations.md) | Справочник городов мира и адрес точки на карте |
+| [areas.md](areas.md) | Загрузка мест и отелей любого города |
 | [sync.md](sync.md) | Правила синхронизации поездок |
 | [routing.md](routing.md) | Построение маршрутов |
-| [recommendations.md](recommendations.md) | Алгоритм подбора маршрута |
+| [recommendations.md](recommendations.md) | Алгоритмы подбора: план от одной точки и план поездки по городам |
 | [reminders.md](reminders.md) | Напоминания о событиях: push-уведомления |
-| [catalog-data.md](catalog-data.md) | Каталог достопримечательностей: источники и сборка |
+| [catalog-data.md](catalog-data.md) | Каталог достопримечательностей: источники, правила отбора, сборка файла региона |
 | [deployment.md](deployment.md) | Запуск, порты, настройки, скрипты |
 | [testing.md](testing.md) | Тесты |
 | [technical-notes.md](technical-notes.md) | Технические особенности и неочевидные места |
