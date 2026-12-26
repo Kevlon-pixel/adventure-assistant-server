@@ -15,5 +15,8 @@ media/
 # Данные маршрутизатора: скачиваются и собираются скриптом scripts/prepare_osrm.sh
 osrm-data/
 
+# Выгрузки GeoNames: скачиваются скриптом scripts/load_destinations.py
+geonames-data/
+
 # macOS
 .DS_Store

@@ -12,6 +12,8 @@ os.environ["APP_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["APP_REDIS_URL"] = ""
 os.environ["APP_OSRM_FOOT_URL"] = ""
 os.environ["APP_OSRM_CAR_URL"] = ""
+os.environ["APP_EXTERNAL_ROUTING_ENABLED"] = "false"
+os.environ["APP_GEOCODING_ENABLED"] = "false"
 os.environ["APP_FIREBASE_CREDENTIALS_FILE"] = ""
 # Тесты регистрируют десятки пользователей подряд; ограничение частоты включается
 # только в тесте, который его проверяет.
@@ -22,7 +24,8 @@ os.environ["APP_MEDIA_DIR"] = tempfile.mkdtemp(prefix="planner-media-")
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
-from sqlalchemy import text, update  # noqa: E402
+from sqlalchemy import NullPool, func, select, text, update  # noqa: E402
+from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 from alembic import command  # noqa: E402
 from app.core.cache import close_cache  # noqa: E402
@@ -30,9 +33,28 @@ from app.core.db import dispose_engine, get_sessionmaker  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Place, Role, User  # noqa: E402
 
+# Ключ блокировки на всё время прогона; ключи 760_001 и дальше занимает само приложение.
+_RUN_LOCK = 750_001
+
 
 @pytest.fixture(scope="session", autouse=True)
-def migrated_database() -> None:
+async def database_lock() -> AsyncIterator[None]:
+    """Занимает базу: второй одновременный прогон стирал бы данные первого и пересоздавал схему
+    у него под руками. Блокировку снимает и обрыв соединения, поэтому она не застревает."""
+    engine = create_async_engine(TEST_DATABASE_URL, isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    async with engine.connect() as connection:
+        if not await connection.scalar(select(func.pg_try_advisory_lock(_RUN_LOCK))):
+            name = engine.url.database
+            pytest.exit(
+                f"База {name} занята другим прогоном pytest. Дождитесь его конца"
+                " или задайте свою базу в TEST_DATABASE_URL.",
+                returncode=pytest.ExitCode.USAGE_ERROR,
+            )
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def migrated_database(database_lock: None) -> None:
     """Схема создаётся теми же миграциями, что и в бою, — заодно они проверяются."""
     config = Config("alembic.ini")
     config.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
@@ -48,7 +70,7 @@ async def clean_state() -> AsyncIterator[None]:
         await session.execute(
             text(
                 "TRUNCATE users, places, trips, trip_items, trip_notes, routes, devices, reminders_sent,"
-                " user_sessions"
+                " user_sessions, destinations, destination_names"
                 " RESTART IDENTITY CASCADE"
             )
         )
