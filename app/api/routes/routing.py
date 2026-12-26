@@ -14,7 +14,7 @@ router = APIRouter(tags=["routing"])
 
 
 @router.post("/routes", response_model=RouteOut, dependencies=[Depends(limit_guests)])
-async def create_route(body: RouteRequest, session: SessionDep) -> RouteOut:
+async def create_route(body: RouteRequest, _: OptionalUser, session: SessionDep) -> RouteOut:
     """Маршрут через точки в заданном порядке."""
     return await build_route(session, body.profile, body.points)
 

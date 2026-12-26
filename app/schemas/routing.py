@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.core.types import Pace, Profile
 from app.schemas.catalog import GeoPoint, PlaceOut
+from app.schemas.text import Text
 
 
 class RouteRequest(BaseModel):
@@ -29,15 +30,17 @@ class RouteOut(BaseModel):
     duration_s: float
     geometry: LineString
     legs: list[RouteLeg]
-    # True — маршрутизатор недоступен, отрезки проведены по прямой с оценкой времени.
+    # True — построить по дорогам не удалось, отрезки проведены по прямой с оценкой времени.
     approximate: bool
+    # Подпись источника, которую приложение обязано показать. У приближённого маршрута её нет.
+    attribution: str | None = None
 
 
 class PlanRequest(BaseModel):
     start: GeoPoint
     days: int = Field(ge=1, le=14)
     # Если не задано, берутся интересы из профиля пользователя.
-    interests: list[str] | None = Field(default=None, max_length=50)
+    interests: list[Text] | None = Field(default=None, max_length=50)
     profile: Profile = Profile.foot
     pace: Pace = Pace.normal
     day_start: time = time(10, 0)

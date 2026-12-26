@@ -74,8 +74,14 @@ class Route(Base):
         Geography(geometry_type="LINESTRING", srid=4326, spatial_index=False), nullable=False
     )
     legs: Mapped[list[dict]] = mapped_column(JSONB, nullable=False)
+    # Кто построил: own — свой OSRM, external — внешний сервер.
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    # Версия карты своего OSRM; пустая строка — граф собран без пометки. У внешнего сервера её нет.
+    map_version: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # После этого срока маршрут строится заново; прежний остаётся на случай неудачи.
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (Index("uq_routes_profile_hash", "profile", "waypoints_hash", unique=True),)

@@ -43,7 +43,7 @@ async def test_osrm_route_is_stored_and_reused(client, make_account, monkeypatch
     async def fake_osrm(profile, points):
         nonlocal calls
         calls += 1
-        return RouteOut(
+        route = RouteOut(
             profile=profile,
             distance_m=4321.0,
             duration_s=3000.0,
@@ -51,6 +51,7 @@ async def test_osrm_route_is_stored_and_reused(client, make_account, monkeypatch
             legs=[RouteLeg(distance_m=4321.0, duration_s=3000.0)],
             approximate=False,
         )
+        return route, ""
 
     monkeypatch.setattr(routing, "fetch_osrm_route", fake_osrm)
     body = {"profile": "foot", "points": POINTS[:2]}
