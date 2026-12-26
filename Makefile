@@ -1,5 +1,5 @@
 # Частые команды сервера. `make help` — список.
-.PHONY: help up down logs osrm-data catalog seed admin test lint
+.PHONY: help up down logs osrm-data osrm-update catalog seed destinations admin test lint
 
 help: ## Показать список команд
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -13,14 +13,20 @@ down: ## Остановить все сервисы (данные сохраня
 logs: ## Логи сервера и фоновых задач
 	docker compose logs -f api worker
 
-osrm-data: ## Скачать карту региона и построить графы дорог для OSRM (один раз)
+osrm-data: ## Построить графы дорог для OSRM; карта региона скачивается, если её ещё нет
 	./scripts/prepare_osrm.sh
+
+osrm-update: ## Скачать свежую карту региона и построить графы дорог заново
+	./scripts/prepare_osrm.sh --update
 
 catalog: ## Пересобрать файл каталога из выгрузки OSM, Wikidata и Википедии
 	uv run python -m scripts.fetch_osm
 
 seed: ## Загрузить каталог мест в базу
 	docker compose exec api python -m scripts.seed_places
+
+destinations: ## Скачать справочник населённых пунктов мира и загрузить в базу
+	uv run python -m scripts.load_destinations $(ARGS)
 
 admin: ## Создать администратора: make admin EMAIL=you@example.com
 	docker compose exec api python -m scripts.create_user $(EMAIL) --role admin

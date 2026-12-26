@@ -3,13 +3,15 @@ name: planner
 services:
   db:
     build: ./docker/db
+    restart: unless-stopped
     environment:
       POSTGRES_USER: planner
       POSTGRES_PASSWORD: planner
       POSTGRES_DB: planner
     ports:
       # 5432 и 6379 на хосте часто заняты локальными postgres/redis, поэтому сдвигаем.
-      - "5433:5432"
+      # Пароль базы известен всем, а у Redis его нет: из сети эти порты недоступны.
+      - "127.0.0.1:5433:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
     healthcheck:
@@ -20,8 +22,9 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -30,16 +33,57 @@ services:
 
   api:
     build: .
+    restart: unless-stopped
     environment: &app-environment
       APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
       APP_DATABASE_URL: postgresql+asyncpg://planner:planner@db:5432/planner
       APP_REDIS_URL: redis://redis:6379/0
       APP_OSRM_FOOT_URL: http://osrm-foot:5000
       APP_OSRM_CAR_URL: http://osrm-car:5000
+      # Маршруты вне своего региона строит публичный сервер FOSSGIS; false — только по прямой.
+      APP_EXTERNAL_ROUTING_ENABLED: ${APP_EXTERNAL_ROUTING_ENABLED:-true}
+      # Строка без значения передаёт переменную, только если она задана в окружении или в .env.
+      # Другой внешний сервер: его адреса, подпись и пауза между запросами.
+      APP_EXTERNAL_ROUTING_FOOT_URL:
+      APP_EXTERNAL_ROUTING_CAR_URL:
+      APP_EXTERNAL_ROUTING_ATTRIBUTION:
+      APP_EXTERNAL_ROUTING_INTERVAL_S:
+      # Адрес точки на карте — публичный Nominatim. Включён осознанным решением владельца проекта,
+      # который прочитал условия: https://operations.osmfoundation.org/policies/nominatim/
+      # false в .env отключает его.
+      APP_GEOCODING_ENABLED: ${APP_GEOCODING_ENABLED:-true}
+      # Другой сервер Nominatim: его адрес, подпись и пауза между запросами.
+      APP_GEOCODING_URL:
+      APP_GEOCODING_ATTRIBUTION:
+      APP_GEOCODING_INTERVAL_S:
+      # Граница карты своего OSRM — если она собрана не по Калининградской области.
+      APP_OSRM_REGION:
       APP_MEDIA_DIR: /data/media
       # Ключ Firebase для push-уведомлений; без файла сервер работает, но не напоминает.
       APP_FIREBASE_CREDENTIALS_FILE: /run/secrets/planner/firebase-service-account.json
+      # Адрес или почта для User-Agent: без контакта Викимедиа даёт 10 запросов в минуту вместо 200.
+      APP_SOURCE_CONTACT: ${APP_SOURCE_CONTACT:-}
       APP_JWT_SECRET: ${APP_JWT_SECRET:-dev-secret-change-me-please-32bytes}
+      # Сайты, которым открыт API в боевом режиме, — список JSON: ["https://example.com"].
+      APP_CORS_ORIGINS:
+      # Сроки входа, ограничения частоты, загрузки изображений и напоминания.
+      APP_ACCESS_TTL_MIN:
+      APP_REFRESH_TTL_DAYS:
+      APP_AUTH_RATE_LIMIT_PER_MIN:
+      APP_GUEST_RATE_LIMIT_PER_MIN:
+      APP_MAX_UPLOAD_MB:
+      APP_IMAGE_MAX_SIDE_PX:
+      APP_REMINDER_LEAD_MIN:
+      APP_REMINDER_POLL_S:
+      APP_MEDIA_CLEANUP_INTERVAL_H:
+      APP_MEDIA_ORPHAN_GRACE_H:
+      # Загрузка городов: серверы Overpass (список JSON), очередь и ограничения.
+      APP_OVERPASS_URLS:
+      APP_AREA_MAX_PARALLEL:
+      APP_AREA_REFRESH_DAYS:
+      APP_AREA_QUEUE_MAX:
+      APP_AREA_GUEST_LIMIT_PER_HOUR:
+      APP_AREA_USER_LIMIT_PER_HOUR:
     ports:
       - "8000:8000"
     volumes: &app-volumes
@@ -59,11 +103,14 @@ services:
       retries: 6
       start_period: 20s
 
-  # Фоновые задачи: напоминания о событиях и уборка изображений без ссылок.
+  # Фоновые задачи: напоминания о событиях, уборка изображений без ссылок, загрузка мест города.
   # Тот же образ, другой процесс; схему базы к его запуску уже обновил api.
   worker:
     build: .
+    restart: unless-stopped
     command: python -m app.worker
+    # Начатые отправки напоминаний нужно успеть закончить: прерванную повторить уже нельзя.
+    stop_grace_period: 40s
     environment: *app-environment
     volumes: *app-volumes
     depends_on:
@@ -72,8 +119,10 @@ services:
 
   # Маршрутизация: по одному экземпляру OSRM на профиль. Данные готовит
   # scripts/prepare_osrm.sh; без них API работает, но отдаёт приближённые маршруты.
+  # Число перезапусков ограничено: без данных OSRM завершается сразу, и ждать нечего.
   osrm-foot:
     image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    restart: on-failure:5
     profiles: ["routing"]
     command: osrm-routed --algorithm mld --max-table-size 500 /data/foot/region.osrm
     volumes:
@@ -81,6 +130,7 @@ services:
 
   osrm-car:
     image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    restart: on-failure:5
     profiles: ["routing"]
     command: osrm-routed --algorithm mld --max-table-size 500 /data/car/region.osrm
     volumes:

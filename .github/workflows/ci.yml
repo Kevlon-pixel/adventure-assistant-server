@@ -23,6 +23,16 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      # Счётчики и общий замок проверяются на настоящем Redis; остальным тестам он не нужен.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -33,4 +43,6 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
       - name: Тесты
+        env:
+          TEST_REDIS_URL: redis://localhost:6380/0
         run: uv run pytest
