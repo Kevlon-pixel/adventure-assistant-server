@@ -482,6 +482,64 @@ async def test_invalid_destinations(client, make_account, destinations):
     assert removed["destinations"] == good["destinations"]
 
 
+async def test_travel_profile_reaches_another_device(client, make_account):
+    account = await make_account()
+    trips = [trip_payload(travel_profile=profile) for profile in ("foot", "car", None)]
+    # Поездка от приложения, которое о способе передвижения не знает.
+    trips.append(trip_payload())
+    expected = {trip["id"]: trip.get("travel_profile") for trip in trips}
+    pushed = await sync(client, account, trips=trips)
+    assert pushed["rejected"] == []
+    for result in (pushed, await pull(client, account)):
+        assert {trip["id"]: trip["travel_profile"] for trip in result["trips"]} == expected
+
+
+async def test_trip_without_travel_profile_field(client, make_account):
+    account = await make_account()
+    trip = trip_payload(updated_at=now_iso(-100))
+    chosen = {**trip, "travel_profile": "car", "updated_at": now_iso(-80)}
+    cursor = (await sync(client, account, trips=[chosen]))["cursor"]
+    # Прежнее приложение переименовывает, удаляет и возвращает поездку — выбор остаётся.
+    for change in ({"title": "Новое"}, {"deleted_at": now_iso()}, {"title": "Вернулась"}):
+        edit = {**trip, **change, "updated_at": now_iso()}
+        (stored,) = (await sync(client, account, cursor=cursor, trips=[edit]))["trips"]
+        assert stored["title"] == edit["title"]
+        assert stored["travel_profile"] == "car"
+
+    # null — это уже правка: выбор убран.
+    cleared = {**trip, "travel_profile": None, "updated_at": now_iso(1)}
+    assert (await sync(client, account, trips=[cleared]))["trips"][0]["travel_profile"] is None
+    assert (await pull(client, account))["trips"][0]["travel_profile"] is None
+
+
+@pytest.mark.parametrize("old_profile", ["foot", None])
+async def test_latest_travel_profile_wins(client, make_account, old_profile):
+    account = await make_account()
+    trip = trip_payload(travel_profile="foot", updated_at=now_iso(-50))
+    await sync(client, account, trips=[trip])
+    newer = {**trip, "travel_profile": "car", "updated_at": now_iso(-10)}
+    changed = await sync(client, account, trips=[newer])
+    assert changed["trips"][0]["travel_profile"] == "car"
+    old = {**trip, "travel_profile": old_profile, "updated_at": now_iso(-30)}
+    result = await sync(client, account, cursor=changed["cursor"], trips=[old])
+    assert result["trips"][0]["travel_profile"] == "car"
+
+
+@pytest.mark.parametrize("profile", ["bus", "", "Car", 1, True, [], {}])
+async def test_invalid_travel_profile(client, make_account, profile):
+    account = await make_account()
+    saved = trip_payload(travel_profile="car", updated_at=now_iso(-10))
+    cursor = (await sync(client, account, trips=[saved]))["cursor"]
+    new, good = trip_payload(travel_profile=profile), trip_payload(travel_profile="foot")
+    edit = {**saved, "title": "Новое", "travel_profile": profile, "updated_at": now_iso()}
+    result = await sync(client, account, cursor=cursor, trips=[new, edit, good])
+    assert rejections(result) == {("trip", new["id"], "invalid"), ("trip", saved["id"], "invalid")}
+    assert [t["id"] for t in result["trips"]] == [good["id"]]
+    stored = {t["id"]: t for t in (await pull(client, account))["trips"]}
+    assert stored.keys() == {saved["id"], good["id"]}
+    assert (stored[saved["id"]]["title"], stored[saved["id"]]["travel_profile"]) == (saved["title"], "car")
+
+
 async def test_invalid_items_and_notes_do_not_block_the_rest(client, make_account):
     account = await make_account()
     trip = trip_payload()

@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.types import Profile
 from app.schemas.catalog import PlaceOut
 from app.schemas.text import Text
 
@@ -87,6 +88,8 @@ class TripData(BaseModel):
     # Города по порядку посещения. Поля нет в запросе — приложение о нём не знает,
     # и синхронизация оставляет сохранённые города; пустой список их убирает.
     destinations: list[TripDestinationData] = Field(default_factory=list, max_length=MAX_TRIP_DESTINATIONS)
+    # Способ передвижения; null — не выбран. Поля нет в запросе — сохранённый выбор остаётся.
+    travel_profile: Profile | None = None
     updated_at: Timestamp
     deleted_at: Timestamp | None = None
 

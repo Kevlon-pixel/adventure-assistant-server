@@ -23,6 +23,8 @@ class Trip(SyncMixin, Base):
     # Города поездки по порядку (`TripDestinationData`). Список целиком меняется вместе с поездкой
     # и хранит снимки, а не ссылки на справочники, поэтому отдельной таблицы у него нет.
     destinations: Mapped[list[dict]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
+    # Способ передвижения (`Profile`); NULL — не выбран.
+    travel_profile: Mapped[str | None] = mapped_column(String(10))
 
 
 class TripItem(SyncMixin, Base):
@@ -33,7 +35,10 @@ class TripItem(SyncMixin, Base):
     trip_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    place_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("places.id", ondelete="SET NULL"))
+    # По индексу импорт и удаление места узнают, стоит ли оно в поездках.
+    place_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("places.id", ondelete="SET NULL"), index=True
+    )
     # Для точек не из каталога название и координаты задаёт пользователь.
     custom_title: Mapped[str | None] = mapped_column(String(300))
     custom_lat: Mapped[float | None] = mapped_column(Float)
