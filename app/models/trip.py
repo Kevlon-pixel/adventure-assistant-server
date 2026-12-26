@@ -20,6 +20,9 @@ class Trip(SyncMixin, Base):
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     cover_url: Mapped[str | None] = mapped_column(String(1000))
+    # Города поездки по порядку (`TripDestinationData`). Список целиком меняется вместе с поездкой
+    # и хранит снимки, а не ссылки на справочники, поэтому отдельной таблицы у него нет.
+    destinations: Mapped[list[dict]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
 
 
 class TripItem(SyncMixin, Base):

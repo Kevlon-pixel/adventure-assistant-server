@@ -1,7 +1,7 @@
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -22,6 +22,9 @@ from app.schemas.text import Text
 # Ограничение на размер одной пачки синхронизации.
 MAX_SYNC_BATCH = 500
 
+# Сколько городов может быть в одной поездке.
+MAX_TRIP_DESTINATIONS = 20
+
 # Границы целочисленных столбцов PostgreSQL: число за ними база не примет.
 MAX_INTEGER = 2**31 - 1
 MAX_BIGINT = 2**63 - 1
@@ -41,6 +44,35 @@ def _storable_timestamp(value: datetime) -> datetime:
 
 
 Timestamp = Annotated[AwareDatetime, AfterValidator(_storable_timestamp)]
+# NaN и бесконечность база в jsonb не примет, поэтому они запрещены явно.
+Latitude = Annotated[float, Field(ge=-90, le=90, allow_inf_nan=False)]
+Longitude = Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False)]
+
+
+class TripStartData(BaseModel):
+    """Точка старта в городе: отель или место на карте."""
+
+    kind: Literal["hotel", "point"]
+    name: Text | None = Field(default=None, max_length=300)
+    lat: Latitude
+    lon: Longitude
+    hotel_id: Annotated[int, Field(ge=-MAX_BIGINT - 1, le=MAX_BIGINT)] | Text | None = None
+
+
+class TripDestinationData(BaseModel):
+    """Город поездки — снимок на момент выбора. Номера направления и отеля сервер не сверяет
+    со справочниками: их обновление или удаление поездку не меняет."""
+
+    destination_id: int | None = Field(default=None, ge=1, le=MAX_INTEGER)
+    name: Text = Field(min_length=1, max_length=200)
+    region: Text | None = None
+    country_code: Text | None = None
+    country: Text | None = None
+    lat: Latitude
+    lon: Longitude
+    radius_km: float = Field(gt=0, le=50, allow_inf_nan=False)
+    days: int = Field(ge=1, le=366)
+    start: TripStartData | None = None
 
 
 class TripData(BaseModel):
@@ -52,6 +84,9 @@ class TripData(BaseModel):
     start_date: date
     end_date: date
     cover_url: Text | None = Field(default=None, max_length=1000)
+    # Города по порядку посещения. Поля нет в запросе — приложение о нём не знает,
+    # и синхронизация оставляет сохранённые города; пустой список их убирает.
+    destinations: list[TripDestinationData] = Field(default_factory=list, max_length=MAX_TRIP_DESTINATIONS)
     updated_at: Timestamp
     deleted_at: Timestamp | None = None
 

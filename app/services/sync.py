@@ -13,6 +13,8 @@
 - недопустимая строка отклоняется одна (`invalid`), остальные принимаются. Строки новой
   поездки или пункта, отклонённых в этом же запросе, ждут исправления (`parent_rejected`);
 - удаление принимается и с недопустимым содержимым: содержимое на сервере не меняется;
+- поездка без поля `destinations` пришла от приложения, которое о нём не знает: сохранённые
+  города не меняются;
 - правка, вернувшая удалённую поездку, возвращает на все устройства и её пункты и заметки.
 """
 
@@ -44,6 +46,9 @@ from app.schemas.trip import (
 # Правка «из будущего» дальше этого допуска считается ошибкой часов устройства
 # и приводится к серверному времени — иначе она побеждала бы все последующие.
 CLOCK_SKEW_TOLERANCE = timedelta(minutes=5)
+
+# Поля поездки, о которых прежние приложения не знают и потому не присылают.
+_OPTIONAL_TRIP_FIELDS = {"destinations"}
 
 # Код ошибки PostgreSQL: строка занята другой транзакцией.
 _LOCK_NOT_AVAILABLE = "55P03"
@@ -151,6 +156,8 @@ async def _accept_trips(
             _accept_invalid("trip", trip, row, intake)
             continue
         data = intake.data(trip)
+        for name in _OPTIONAL_TRIP_FIELDS - trip.model_fields_set:
+            del data[name]
         if row is None:
             session.add(Trip(id=trip.id, owner_id=user.id, **data))
         elif data["updated_at"] > row.updated_at:

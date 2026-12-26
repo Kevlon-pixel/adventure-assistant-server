@@ -44,6 +44,26 @@ def note_payload(trip_id: str, **overrides) -> dict:
     }
 
 
+def destination_payload(**overrides) -> dict:
+    return {
+        "destination_id": 554234,
+        "name": "Калининград",
+        "region": "Калининградская область",
+        "country_code": "RU",
+        "country": "Россия",
+        "lat": 54.70649,
+        "lon": 20.51095,
+        "radius_km": 12.5,
+        "days": 2,
+        "start": None,
+        **overrides,
+    }
+
+
+def start_payload(**overrides) -> dict:
+    return {"kind": "hotel", "name": "Отель", "lat": 54.71, "lon": 20.5, "hotel_id": None, **overrides}
+
+
 async def sync(client, account, **body) -> dict:
     response = await client.post("/sync", json=body, headers=account.headers)
     assert response.status_code == 200, response.text
@@ -325,6 +345,141 @@ async def test_lone_surrogate_in_text_is_invalid(client, make_account, field):
     response = await client.post("/sync", content=json.dumps({"trips": [bad]}), headers=headers)
     assert response.status_code == 200, response.text
     assert rejections(response.json()) == {("trip", bad["id"], "invalid")}
+
+
+async def test_destinations_reach_another_device(client, make_account):
+    account = await make_account()
+    # Направлений и отелей с такими номерами в справочниках нет: поездка хранит снимок.
+    destinations = [
+        destination_payload(start=start_payload(hotel_id=str(uuid.uuid4()))),
+        destination_payload(
+            destination_id=None,
+            name="Точка на карте",
+            region=None,
+            country_code=None,
+            country=None,
+            radius_km=50,
+            days=366,
+            start=start_payload(kind="point", name=None),
+        ),
+        # Вернулись в первый город. Дней в сумме больше, чем в поездке, — это не отказ.
+        destination_payload(days=1, start=start_payload(hotel_id=2**63 - 1)),
+    ]
+    trip = trip_payload(destinations=destinations)
+    pushed = await sync(client, account, trips=[trip])
+    assert pushed["rejected"] == []
+    assert pushed["trips"][0]["destinations"] == destinations
+    assert (await pull(client, account))["trips"][0]["destinations"] == destinations
+
+
+async def test_trip_without_destinations_field(client, make_account):
+    account = await make_account()
+    trip = trip_payload(updated_at=now_iso(-100))
+    # Поездка от приложения, которое о направлениях не знает.
+    created = await sync(client, account, trips=[trip])
+    assert created["trips"][0]["destinations"] == []
+
+    destinations = [destination_payload()]
+    await sync(client, account, trips=[{**trip, "destinations": destinations, "updated_at": now_iso(-80)}])
+    # Оно же переименовывает, удаляет и возвращает поездку — направления остаются.
+    for change in ({"title": "Новое"}, {"deleted_at": now_iso()}, {"title": "Вернулась"}):
+        edit = {**trip, **change, "updated_at": now_iso()}
+        (stored,) = (await sync(client, account, cursor=created["cursor"], trips=[edit]))["trips"]
+        assert stored["title"] == edit["title"]
+        assert stored["destinations"] == destinations
+
+    # Пустой список — это уже правка: пользователь убрал города.
+    cleared = {**trip, "destinations": [], "updated_at": now_iso(1)}
+    assert (await sync(client, account, trips=[cleared]))["trips"][0]["destinations"] == []
+
+
+async def test_stale_destinations_lose(client, make_account):
+    account = await make_account()
+    trip = trip_payload(destinations=[destination_payload(name="Свежий")], updated_at=now_iso(-10))
+    cursor = (await sync(client, account, trips=[trip]))["cursor"]
+    old = {**trip, "destinations": [], "updated_at": now_iso(-50)}
+    result = await sync(client, account, cursor=cursor, trips=[old])
+    assert result["trips"][0]["destinations"] == trip["destinations"]
+
+
+async def test_number_of_destinations_is_limited(client, make_account):
+    account = await make_account()
+    most = trip_payload(destinations=[destination_payload()] * 20)
+    excess = trip_payload(destinations=[destination_payload()] * 21)
+    result = await sync(client, account, trips=[most, excess])
+    assert rejections(result) == {("trip", excess["id"], "invalid")}
+    assert len(result["trips"][0]["destinations"]) == 20
+
+
+@pytest.mark.parametrize(
+    "destinations",
+    [
+        None,
+        {},
+        ["Калининград"],
+        *(
+            [destination_payload(**overrides)]
+            for overrides in (
+                {"destination_id": 2**31},
+                {"name": ""},
+                {"name": None},
+                {"name": "я" * 201},
+                {"name": "a\u0000b"},
+                {"name": "\ud800"},
+                {"region": "\u0000"},
+                {"country_code": "\u0000"},
+                {"country": "\u0000"},
+                {"lat": 90.1},
+                {"lat": float("nan")},
+                {"lon": -180.1},
+                {"lon": float("-inf")},
+                {"radius_km": 0},
+                {"radius_km": 50.1},
+                {"radius_km": float("nan")},
+                {"radius_km": float("inf")},
+                {"days": 0},
+                {"days": 367},
+                {"days": 1.5},
+                {"days": float("nan")},
+                {"start": {}},
+                {"start": start_payload(kind="airport")},
+                {"start": start_payload(name="я" * 301)},
+                {"start": start_payload(name="\u0000")},
+                {"start": start_payload(lat=None)},
+                {"start": start_payload(lat=float("nan"))},
+                {"start": start_payload(lon=float("inf"))},
+                {"start": start_payload(hotel_id="\u0000")},
+                {"start": start_payload(hotel_id=2**63)},
+                {"start": start_payload(hotel_id=float("nan"))},
+            )
+        ),
+    ],
+)
+async def test_invalid_destinations(client, make_account, destinations):
+    account = await make_account()
+    good = trip_payload(destinations=[destination_payload()], updated_at=now_iso(-10))
+    cursor = (await sync(client, account, trips=[good]))["cursor"]
+
+    async def push(*trips: dict) -> dict:
+        # NaN, бесконечность и половину суррогатной пары httpx сам не закодирует.
+        headers = {**account.headers, "Content-Type": "application/json"}
+        body = json.dumps({"cursor": cursor, "trips": trips})
+        response = await client.post("/sync", content=body, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    new = trip_payload(destinations=destinations)
+    edit = {**good, "title": "Новое", "destinations": destinations, "updated_at": now_iso()}
+    result = await push(new, edit)
+    assert rejections(result) == {("trip", new["id"], "invalid"), ("trip", good["id"], "invalid")}
+    assert result["trips"] == []
+    (stored,) = (await pull(client, account))["trips"]
+    assert (stored["title"], stored["destinations"]) == (good["title"], good["destinations"])
+
+    # Удаление принимается и с таким содержимым, сохранённые направления не меняются.
+    (removed,) = (await push({**edit, "deleted_at": now_iso()}))["trips"]
+    assert removed["deleted_at"] is not None
+    assert removed["destinations"] == good["destinations"]
 
 
 async def test_invalid_items_and_notes_do_not_block_the_rest(client, make_account):
