@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Path, Query
+from fastapi import APIRouter, Depends, Path, Query
 
-from app.api.deps import SessionDep
+from app.api.deps import SessionDep, limit_guests
+from app.schemas.address import AddressOut
 from app.schemas.destination import DestinationOut
 from app.services import destinations
+from app.services.address import find_address
 
 router = APIRouter(prefix="/destinations", tags=["destinations"])
 
@@ -29,6 +31,19 @@ async def resolve_destination(
 ) -> DestinationOut:
     """Населённый пункт для точки, выбранной на карте."""
     return await destinations.resolve(session, lat, lon, name)
+
+
+@router.get("/address", response_model=AddressOut, dependencies=[Depends(limit_guests)])
+async def get_address(
+    session: SessionDep,
+    lat: float = Query(ge=-90, le=90),
+    lon: float = Query(ge=-180, le=180),
+) -> AddressOut:
+    """Улица и дом для точки, выбранной на карте."""
+    # Проверка токена прочитала пользователя и держит соединение с базой, а дальше запрос ждёт
+    # Redis и внешний сервер: соединение возвращается в пул сейчас.
+    await session.commit()
+    return await find_address(lat, lon)
 
 
 @router.get("/{destination_id}", response_model=DestinationOut)
