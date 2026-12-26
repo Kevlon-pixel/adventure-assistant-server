@@ -70,7 +70,7 @@ async def clean_state() -> AsyncIterator[None]:
         await session.execute(
             text(
                 "TRUNCATE users, places, trips, trip_items, trip_notes, routes, devices, reminders_sent,"
-                " user_sessions, destinations, destination_names"
+                " user_sessions, destinations, destination_names, areas, hotels, source_slots"
                 " RESTART IDENTITY CASCADE"
             )
         )

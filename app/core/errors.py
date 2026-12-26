@@ -19,3 +19,19 @@ class ConflictError(DomainError):
 
 class InvalidError(DomainError):
     """Запрос составлен верно, но ссылается на то, чего нет."""
+
+
+class LimitedError(DomainError):
+    """Запрос верен, но выполнить его можно только позже."""
+
+    def __init__(self, message: str, retry_after_s: int) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+class TooManyRequestsError(LimitedError):
+    """Один клиент просит слишком многого."""
+
+
+class OverloadedError(LimitedError):
+    """Сервер занят запросами всех клиентов."""

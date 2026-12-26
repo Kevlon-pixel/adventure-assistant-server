@@ -14,11 +14,19 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api.routes import auth, catalog, destinations, devices, routing, trips, uploads, users
+from app.api.routes import areas, auth, catalog, destinations, devices, routing, trips, uploads, users
 from app.core.cache import close_cache, get_cache
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_sessionmaker
-from app.core.errors import ConflictError, DomainError, InvalidError, NotFoundError
+from app.core.errors import (
+    ConflictError,
+    DomainError,
+    InvalidError,
+    LimitedError,
+    NotFoundError,
+    OverloadedError,
+    TooManyRequestsError,
+)
 from app.services.routing import close_http
 
 # Журнал приложения выводится рядом с журналом веб-сервера: без этой настройки
@@ -40,12 +48,15 @@ _ERROR_STATUS = {
     NotFoundError: status.HTTP_404_NOT_FOUND,
     ConflictError: status.HTTP_409_CONFLICT,
     InvalidError: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    TooManyRequestsError: status.HTTP_429_TOO_MANY_REQUESTS,
+    OverloadedError: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
 
 
 async def _domain_error(_: Request, error: DomainError) -> JSONResponse:
     code = _ERROR_STATUS.get(type(error), status.HTTP_400_BAD_REQUEST)
-    return JSONResponse({"detail": str(error)}, status_code=code)
+    headers = {"Retry-After": str(error.retry_after_s)} if isinstance(error, LimitedError) else None
+    return JSONResponse({"detail": str(error)}, status_code=code, headers=headers)
 
 
 # Глубже этого уровня отклонённое значение в ответ не попадает.
@@ -93,7 +104,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(RequestValidationError, _validation_error)
 
     api = APIRouter(prefix="/api/v1")
-    for module in (auth, users, catalog, destinations, trips, routing, uploads, devices):
+    for module in (auth, users, catalog, destinations, areas, trips, routing, uploads, devices):
         api.include_router(module.router)
     app.include_router(api)
 

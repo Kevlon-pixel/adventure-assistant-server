@@ -1,0 +1,804 @@
+{
+ "elements": [
+  {
+   "type": "node",
+   "id": 778487922,
+   "lat": 41.712219,
+   "lon": 44.8012444,
+   "tags": {
+    "name": "Irina Dżaparidze",
+    "tourism": "hostel"
+   }
+  },
+  {
+   "type": "node",
+   "id": 1367768930,
+   "lat": 41.6961674,
+   "lon": 44.8067992,
+   "tags": {
+    "addr:housenumber": "17",
+    "addr:street": "შავთელის ქუჩა",
+    "name": "ამბასადორი",
+    "name:en": "Ambassadori",
+    "stars": "5",
+    "tourism": "hotel",
+    "website": "https://www.ambassadori.com/tbilisi",
+    "wikidata": "Q5911182",
+    "wikipedia": "ka:ამბასადორი"
+   }
+  },
+  {
+   "type": "node",
+   "id": 1614277087,
+   "lat": 41.6934591,
+   "lon": 44.8014495,
+   "tags": {
+    "name": "თბილისი",
+    "name:en": "Tbilisi",
+    "name:ru": "Тбилиси",
+    "place": "city",
+    "wikidata": "Q994",
+    "wikipedia": "ka:თბილისი"
+   }
+  },
+  {
+   "type": "node",
+   "id": 6726870687,
+   "lat": 41.6898312,
+   "lon": 44.8061761,
+   "tags": {
+    "addr:housenumber": "10",
+    "addr:street": "ბეთლემის ქუჩა",
+    "name": "ილუზიების მუზეუმი",
+    "name:en": "Museum of Illusions",
+    "opening_hours": "11:00-21:00",
+    "tourism": "museum"
+   }
+  },
+  {
+   "type": "node",
+   "id": 11310282478,
+   "lat": 41.6902133,
+   "lon": 44.8057283,
+   "tags": {
+    "name": "OrangeTri",
+    "tourism": "gallery"
+   }
+  },
+  {
+   "type": "way",
+   "id": 1063062536,
+   "center": {
+    "lat": 41.6881202,
+    "lon": 44.8046026
+   },
+   "tags": {
+    "historic": "monument",
+    "name": "ქართვლის დედა",
+    "name:en": "Mother of Kartli",
+    "name:ru": "Мать Картли",
+    "tourism": "attraction",
+    "wikidata": "Q1147179",
+    "wikipedia": "en:Kartlis Deda"
+   }
+  },
+  {
+   "type": "way",
+   "id": 1346413520,
+   "center": {
+    "lat": 41.7577538,
+    "lon": 44.7502374
+   },
+   "tags": {
+    "historic": "ruins",
+    "name": "ონადირეს წმინდა გიორგის ეკლესია",
+    "wikidata": "Q42768606"
+   }
+  },
+  {
+   "type": "relation",
+   "id": 9820020,
+   "center": {
+    "lat": 41.6877342,
+    "lon": 44.808693
+   },
+   "tags": {
+    "historic": "castle",
+    "name": "ნარიყალა",
+    "name:en": "Narikala",
+    "name:ru": "Нарикала",
+    "tourism": "attraction",
+    "wikidata": "Q155453",
+    "wikipedia": "ka:ნარიყალა"
+   }
+  }
+ ],
+ "region": [
+  {
+   "item": {
+    "type": "uri",
+    "value": "http://www.wikidata.org/entity/Q248050"
+   },
+   "lat": {
+    "type": "literal",
+    "value": "41.691336"
+   },
+   "lon": {
+    "type": "literal",
+    "value": "44.807492"
+   },
+   "title": {
+    "type": "literal",
+    "value": "Сиони"
+   },
+   "links": {
+    "type": "literal",
+    "value": "29"
+   },
+   "en": {
+    "type": "literal",
+    "value": "Sioni Cathedral"
+   },
+   "classes": {
+    "type": "literal",
+    "value": "http://www.wikidata.org/entity/Q56242225,http://www.wikidata.org/entity/Q2065736"
+   }
+  },
+  {
+   "item": {
+    "type": "uri",
+    "value": "http://www.wikidata.org/entity/Q994"
+   },
+   "lat": {
+    "type": "literal",
+    "value": "41.7225"
+   },
+   "lon": {
+    "type": "literal",
+    "value": "44.7925"
+   },
+   "title": {
+    "type": "literal",
+    "value": "Тбилиси"
+   },
+   "links": {
+    "type": "literal",
+    "value": "229"
+   },
+   "en": {
+    "type": "literal",
+    "value": "Tbilisi"
+   },
+   "classes": {
+    "type": "literal",
+    "value": "http://www.wikidata.org/entity/Q141223668,http://www.wikidata.org/entity/Q108178728,http://www.wikidata.org/entity/Q1549591,http://www.wikidata.org/entity/Q1210300,http://www.wikidata.org/entity/Q56061,http://www.wikidata.org/entity/Q515"
+   }
+  },
+  {
+   "item": {
+    "type": "uri",
+    "value": "http://www.wikidata.org/entity/Q155453"
+   },
+   "lat": {
+    "type": "literal",
+    "value": "41.68777778"
+   },
+   "lon": {
+    "type": "literal",
+    "value": "44.80861111"
+   },
+   "title": {
+    "type": "literal",
+    "value": "Нарикала"
+   },
+   "links": {
+    "type": "literal",
+    "value": "30"
+   },
+   "en": {
+    "type": "literal",
+    "value": "Narikala"
+   },
+   "classes": {
+    "type": "literal",
+    "value": "http://www.wikidata.org/entity/Q35112127,http://www.wikidata.org/entity/Q2319498,http://www.wikidata.org/entity/Q2065736,http://www.wikidata.org/entity/Q1785071"
+   }
+  },
+  {
+   "item": {
+    "type": "uri",
+    "value": "http://www.wikidata.org/entity/Q1147179"
+   },
+   "lat": {
+    "type": "literal",
+    "value": "41.68805599"
+   },
+   "lon": {
+    "type": "literal",
+    "value": "44.80472204"
+   },
+   "title": {
+    "type": "literal",
+    "value": "Мать Картли"
+   },
+   "links": {
+    "type": "literal",
+    "value": "31"
+   },
+   "en": {
+    "type": "literal",
+    "value": "Kartlis Deda"
+   },
+   "classes": {
+    "type": "literal",
+    "value": "http://www.wikidata.org/entity/Q1779653"
+   }
+  },
+  {
+   "item": {
+    "type": "uri",
+    "value": "http://www.wikidata.org/entity/Q994"
+   },
+   "lat": {
+    "type": "literal",
+    "value": "41.7225"
+   },
+   "lon": {
+    "type": "literal",
+    "value": "44.7925"
+   },
+   "title": {
+    "type": "literal",
+    "value": "Тбилиси"
+   },
+   "links": {
+    "type": "literal",
+    "value": "229"
+   },
+   "en": {
+    "type": "literal",
+    "value": "Tbilisi"
+   },
+   "classes": {
+    "type": "literal",
+    "value": "http://www.wikidata.org/entity/Q141223668,http://www.wikidata.org/entity/Q108178728,http://www.wikidata.org/entity/Q1549591,http://www.wikidata.org/entity/Q1210300,http://www.wikidata.org/entity/Q56061,http://www.wikidata.org/entity/Q515"
+   }
+  }
+ ],
+ "entities": {
+  "Q1147179": {
+   "sitelinks": {
+    "arwiki": {
+     "title": "أم الجورجيين"
+    },
+    "azwiki": {
+     "title": "Kartlis Deda"
+    },
+    "cawiki": {
+     "title": "Kartlis Deda"
+    },
+    "commonswiki": {
+     "title": "Category:Kartlis Deda"
+    },
+    "crhwiki": {
+     "title": "Kartlis Deda"
+    },
+    "cswiki": {
+     "title": "Kartlis Deda"
+    },
+    "dewiki": {
+     "title": "Kartlis Deda"
+    },
+    "elwiki": {
+     "title": "Μητέρα της Γεωργίας"
+    },
+    "enwiki": {
+     "title": "Kartlis Deda"
+    },
+    "eowiki": {
+     "title": "Kartlis Deda"
+    },
+    "eswiki": {
+     "title": "Kartlis Deda"
+    },
+    "etwiki": {
+     "title": "Kharthlis Deda"
+    },
+    "fawiki": {
+     "title": "کارتلیس ددا"
+    },
+    "frwiki": {
+     "title": "Kartlis Deda"
+    },
+    "hawwiki": {
+     "title": "Kartlis Deda"
+    },
+    "hewiki": {
+     "title": "כרתווליס דדה"
+    },
+    "hywiki": {
+     "title": "Մայր Քարթլի (հուշարձան)"
+    },
+    "idwiki": {
+     "title": "Kartlis Deda"
+    },
+    "itwiki": {
+     "title": "Kartlis Deda"
+    },
+    "kawiki": {
+     "title": "ქართვლის დედა"
+    },
+    "nlwiki": {
+     "title": "Kartlis Deda"
+    },
+    "oswiki": {
+     "title": "Гуырдзыстоны мад"
+    },
+    "plwiki": {
+     "title": "Matka Gruzja"
+    },
+    "ruwiki": {
+     "title": "Мать Картли"
+    },
+    "slwiki": {
+     "title": "Kartlis Deda"
+    },
+    "svwiki": {
+     "title": "Kartlis Deda"
+    },
+    "tawiki": {
+     "title": "கார்ட்லிசு தேதா"
+    },
+    "thwiki": {
+     "title": "คาร์ทวลิสเดดา"
+    },
+    "trwiki": {
+     "title": "Kartlis Deda"
+    },
+    "ukwiki": {
+     "title": "Мати Картлі"
+    },
+    "vowiki": {
+     "title": "Kartlis Deda"
+    }
+   },
+   "claims": {
+    "P18": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": "Kartlis Deda - Mother of a Kartli or Mother of a Georgian - Photo by Mostafa Meraji 03.jpg"
+       }
+      }
+     }
+    ],
+    "P31": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q1779653"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ],
+    "P625": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "latitude": 41.68805599,
+         "longitude": 44.80472204,
+         "altitude": null,
+         "precision": 0.00027777777777778,
+         "globe": "http://www.wikidata.org/entity/Q2"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ]
+   },
+   "labels": {
+    "ru": {
+     "value": "Мать Картли"
+    }
+   },
+   "descriptions": {
+    "ru": {
+     "value": "монумент в столице Грузии, городе Тбилиси, ставший одним из символов Тбилиси"
+    }
+   }
+  },
+  "Q155453": {
+   "sitelinks": {
+    "abwiki": {
+     "title": "Нариҟала"
+    },
+    "azwiki": {
+     "title": "Narikala"
+    },
+    "bewiki": {
+     "title": "Нарыкала"
+    },
+    "ckbwiki": {
+     "title": "ناریکالا"
+    },
+    "commonswiki": {
+     "title": "Category:Narikala"
+    },
+    "cswiki": {
+     "title": "Pevnost Narikala"
+    },
+    "dewiki": {
+     "title": "Nariqala"
+    },
+    "elwiki": {
+     "title": "Ναρικάλα"
+    },
+    "enwiki": {
+     "title": "Narikala"
+    },
+    "eowiki": {
+     "title": "Narikalo"
+    },
+    "eswiki": {
+     "title": "Narikala"
+    },
+    "euwiki": {
+     "title": "Narikala"
+    },
+    "fawiki": {
+     "title": "ناریقالا"
+    },
+    "fiwiki": {
+     "title": "Nariqala"
+    },
+    "frwiki": {
+     "title": "Narikala"
+    },
+    "hewiki": {
+     "title": "נריקלה"
+    },
+    "huwiki": {
+     "title": "Narikala"
+    },
+    "hywiki": {
+     "title": "Նարիղալա"
+    },
+    "itwiki": {
+     "title": "Narikala"
+    },
+    "jawiki": {
+     "title": "ナリカラ要塞"
+    },
+    "kawiki": {
+     "title": "თბილისის ციხე"
+    },
+    "kowiki": {
+     "title": "나리칼라"
+    },
+    "nowiki": {
+     "title": "Narikala"
+    },
+    "plwiki": {
+     "title": "Narikala"
+    },
+    "ruwiki": {
+     "title": "Нарикала"
+    },
+    "slwiki": {
+     "title": "Trdnjava Narikala"
+    },
+    "svwiki": {
+     "title": "Nariqala"
+    },
+    "trwiki": {
+     "title": "Narikala"
+    },
+    "ukwiki": {
+     "title": "Нарікала"
+    },
+    "uzwiki": {
+     "title": "Narikala"
+    }
+   },
+   "claims": {
+    "P18": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": "Narikala, Tiflis, Georgia, 2016-09-29, DD 91.jpg"
+       }
+      }
+     }
+    ],
+    "P31": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q1785071"
+        }
+       }
+      },
+      "rank": "normal"
+     },
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q35112127"
+        }
+       }
+      },
+      "rank": "normal"
+     },
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q2319498"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ],
+    "P5816": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q56557159"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ],
+    "P625": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "latitude": 41.68777778,
+         "longitude": 44.80861111,
+         "altitude": null,
+         "precision": 0.00027777777777778,
+         "globe": "http://www.wikidata.org/entity/Q2"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ]
+   },
+   "labels": {
+    "ru": {
+     "value": "Нарикала"
+    }
+   },
+   "descriptions": {}
+  },
+  "Q248050": {
+   "sitelinks": {
+    "arzwiki": {
+     "title": "كاتدرائيه تبليسى سيونى"
+    },
+    "azwiki": {
+     "title": "Sioni kafedralı"
+    },
+    "bawiki": {
+     "title": "Сиони"
+    },
+    "cawiki": {
+     "title": "Catedral de Sioni (Tbilisi)"
+    },
+    "commonswiki": {
+     "title": "Category:Sioni Cathedral, Tbilisi"
+    },
+    "cswiki": {
+     "title": "Katedrála Sioni"
+    },
+    "dewiki": {
+     "title": "Kathedrale Sioni"
+    },
+    "elwiki": {
+     "title": "Πατριαρχικός Καθεδρικός Ναός της Κοιμήσεως της Θεοτόκου της Σιών (Τιφλίδα)"
+    },
+    "enwiki": {
+     "title": "Tbilisi Sioni Cathedral"
+    },
+    "eowiki": {
+     "title": "Katedralo Sioni"
+    },
+    "eswiki": {
+     "title": "Catedral de Sioni (Tiflis)"
+    },
+    "fawiki": {
+     "title": "کلیسای سیونی تفلیس"
+    },
+    "frwiki": {
+     "title": "Cathédrale Sioni"
+    },
+    "hewiki": {
+     "title": "קתדרלת סיוני"
+    },
+    "huwiki": {
+     "title": "Sion-székesegyház"
+    },
+    "hywiki": {
+     "title": "Սիոնի"
+    },
+    "idwiki": {
+     "title": "Katedral Sioni"
+    },
+    "itwiki": {
+     "title": "Cattedrale Sioni"
+    },
+    "kawiki": {
+     "title": "სიონის ტაძარი"
+    },
+    "nlwiki": {
+     "title": "Sioni-kathedraal"
+    },
+    "plwiki": {
+     "title": "Katedra Sioni w Tbilisi"
+    },
+    "ruwiki": {
+     "title": "Сиони"
+    },
+    "shwiki": {
+     "title": "Saborna crkva Sioni"
+    },
+    "slwiki": {
+     "title": "Sionska stolnica, Tbilisi"
+    },
+    "sqwiki": {
+     "title": "Katedralja Sioni në Tbilisi"
+    },
+    "svwiki": {
+     "title": "Sionikatedralen"
+    },
+    "trwiki": {
+     "title": "Tiflis Sioni Katedrali"
+    },
+    "ukwiki": {
+     "title": "Сіоні (храм)"
+    },
+    "zhwiki": {
+     "title": "提比里斯錫安主教座堂"
+    }
+   },
+   "claims": {
+    "P18": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": "Tbilisi Sioni Cathedral 09.23.jpg"
+       }
+      }
+     }
+    ],
+    "P31": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q56242225"
+        }
+       }
+      },
+      "rank": "normal"
+     },
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q2065736"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ],
+    "P576": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "time": "+1226-00-00T00:00:00Z",
+         "timezone": 0,
+         "before": 0,
+         "after": 0,
+         "precision": 9,
+         "calendarmodel": "http://www.wikidata.org/entity/Q1985727"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ],
+    "P625": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "latitude": 41.691336,
+         "longitude": 44.807492,
+         "altitude": null,
+         "precision": 0.0001,
+         "globe": "http://www.wikidata.org/entity/Q2"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ]
+   },
+   "labels": {
+    "ru": {
+     "value": "Сиони"
+    }
+   },
+   "descriptions": {
+    "ru": {
+     "value": "исторически главный храм Тбилиси"
+    }
+   }
+  },
+  "Q42768606": {
+   "sitelinks": {},
+   "claims": {
+    "P31": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q2065736"
+        }
+       }
+      },
+      "rank": "normal"
+     },
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "id": "Q17485079"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ],
+    "P625": [
+     {
+      "mainsnak": {
+       "datavalue": {
+        "value": {
+         "latitude": 41.75775,
+         "longitude": 44.75024,
+         "altitude": null,
+         "precision": 1e-05,
+         "globe": "http://www.wikidata.org/entity/Q2"
+        }
+       }
+      },
+      "rank": "normal"
+     }
+    ]
+   },
+   "labels": {},
+   "descriptions": {}
+  }
+ },
+ "intros": {
+  "Мать Картли": "Мать Грузин (груз. ქართვლის დედა — Картвлис Деда) — монумент в столице Грузии, городе Тбилиси, ставший одним из его символов.\n\nСтатуя символизирует грузинский н",
+  "Нарикала": "Нарика́ла (вернее, Нарин-кала; груз. ნარიყალა, ნარინ კალა «нижняя/маленькая крепость») — крепостной комплекс различных эпох в Старом Тбилиси, на правом скалисто",
+  "Сиони": "Сиони (груз. სიონი) — исторически главный храм Тбилиси и один из двух главных в Грузинской церкви; назван в честь Сионской горы и освящён в честь Успения Пресвя"
+ }
+}

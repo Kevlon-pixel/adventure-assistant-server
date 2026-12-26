@@ -1,12 +1,17 @@
-from scripts.catalog_rules import (
+import pytest
+
+from app.services.catalog_rules import (
     category_by_name,
     drop_duplicates,
     drop_junk,
     has_proper_name,
+    is_russian,
     link_by_proximity,
+    local_name,
     looks_gone,
     names_match,
     normalize_name,
+    same_place,
     signature_descriptions,
     strip_disambiguation,
     wikidata_category,
@@ -142,3 +147,82 @@ def test_duplicates_keep_the_first():
         ("Королевские ворота", 0.2),
         ("Куршская коса", None),
     ]
+
+
+def test_worldwide_names_prefer_russian_then_local_then_english():
+    # Кириллица — ещё не русский язык.
+    assert is_russian({"name": "Музей истории"})
+    assert not is_russian({"name": "Музей на София", "name:bg": "Музей на София"})
+    assert not is_russian({"name": "Музей історії"})
+    assert not is_russian({"name": "Eiffel Tower"})
+    assert local_name({"name": "Tour Eiffel", "name:en": "Eiffel Tower"}) == "Tour Eiffel"
+    assert local_name({"name": "ნარიყალა", "name:en": "Narikala"}) == "Narikala"
+    assert local_name({"name": "ნარიყალა"}) == "ნარიყალა"
+
+
+def test_worldwide_junk_is_dropped_without_requiring_russian_names():
+    places = [
+        place("Sunset Boulevard"),
+        place("Viewpoint"),
+        place("Памятник"),
+        place("12"),
+        place("Viewpoint", wikidata_id="Q1"),
+        # Одноимённые участки одной стены: заглавные буквы здесь ничего не доказывают.
+        *(place("Berliner Mauer", lat=LAT + n / 100) for n in range(3)),
+        *(place("Башня Бисмарка", lat=LAT + n / 100) for n in range(3)),
+        # Одна общая отметка и одно слово; в китайском письме пробелов между словами нет.
+        place("Oddity", bare=True),
+        place("清水寺本堂", bare=True),
+        place("ნარიყალა"),
+    ]
+    assert [p["name"] for p in drop_junk(places, worldwide=True)] == [
+        "Sunset Boulevard",
+        "Viewpoint",
+        "Berliner Mauer",
+        *["Башня Бисмарка"] * 3,
+        "清水寺本堂",
+        "ნარიყალა",
+    ]
+    # Каталог региона по-прежнему требует русского названия.
+    assert {p["name"] for p in drop_junk(places)} == {"Памятник", "Башня Бисмарка"}
+
+
+def test_nature_reserve_does_not_swallow_a_museum_named_after_it():
+    reserve = place("Дигоми", category="nature")
+    assert same_place(reserve, place("Заповедник Дигоми", lat=LAT + 0.05, category="park"))
+    assert not same_place(reserve, place("Музей Дигоми", lat=LAT + 0.05, category="museum"))
+
+
+def test_different_wikidata_items_are_different_places():
+    palace = place("Лувр", category="castle", wikidata_id="Q1075988")
+    assert not same_place(palace, place("Лувр", category="museum", wikidata_id="Q19675"))
+    assert same_place(palace, place("Лувр", category="history", wikidata_id="Q1075988"))
+    # Запись только у одного: точка и контур одного места.
+    assert same_place(palace, place("Лувр", category="museum"))
+    # Точка без записи, даже самая известная, не поглощает оба места.
+    places = [place("Лувр"), palace, place("Лувр", category="museum", wikidata_id="Q19675")]
+    assert drop_duplicates(places) == places[1:]
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        *("Miradouro", "Point de vue", "Vyhlídka", "Punto panoramico", "Aussicht", "Muzeum", "Galerie"),
+        *("Mirador", "Aussichtspunkt", "Punkt widokowy", "Musée", "Zámek", "展望台"),
+    ],
+)
+def test_label_in_any_language_is_not_a_name(label):
+    assert drop_junk([place(label)], worldwide=True) == []
+    assert len(drop_junk([place(label, wikidata_id="Q1")], worldwide=True)) == 1
+    assert len(drop_junk([place(f"{label} Orlík")], worldwide=True)) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("Château de la Tour", "Museo del Castello", "Musée du Château", "Castello della Torre"),
+        *("Musée du Parc", "La Capilla", "Tour de la Fontaine", "Castle Museum", "Старый город"),
+    ],
+)
+def test_common_words_together_make_a_name(name):
+    assert len(drop_junk([place(name)], worldwide=True)) == 1

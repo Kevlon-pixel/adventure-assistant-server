@@ -27,5 +27,40 @@ class CategoryGroup(StrEnum):
     other = "other"
 
 
+class AreaStatus(StrEnum):
+    """Состояние области загрузки мест для приложения."""
+
+    pending = "pending"
+    loading = "loading"
+    ready = "ready"
+    failed = "failed"
+
+
+class AreaStage(StrEnum):
+    """Чем занята загрузка области."""
+
+    places = "places"
+    details = "details"
+    saving = "saving"
+
+
+class SourceFailure(StrEnum):
+    """Почему открытый источник не дал данных."""
+
+    source_unavailable = "source_unavailable"
+    rate_limited = "rate_limited"
+    timeout = "timeout"
+
+
+class HotelKind(StrEnum):
+    """Вид размещения — значение тега tourism в OpenStreetMap."""
+
+    hotel = "hotel"
+    hostel = "hostel"
+    guest_house = "guest_house"
+    apartment = "apartment"
+    motel = "motel"
+
+
 # Самый большой срок напоминания, какой можно выбрать на устройстве, — сутки до начала.
 MAX_REMINDER_LEAD_MIN = 24 * 60

@@ -48,6 +48,9 @@ class Place(TimestampMixin, Base):
     # Происхождение записи: 'osm' и 'wikidata' — импорт из открытых данных,
     # 'manual' — место добавил или правил модератор, и импорт его не трогает.
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual", nullable=False)
+    # Место стоит в файле каталога региона: его сведения и удаление — дело scripts/seed_places.py.
+    # У мест, загруженных по запросу, отметки нет, и файл ими не распоряжается.
+    from_file: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     osm_type: Mapped[str | None] = mapped_column(String(10))
     osm_id: Mapped[int | None] = mapped_column(BigInteger)
     wikidata_id: Mapped[str | None] = mapped_column(String(20))
@@ -65,4 +68,5 @@ class Place(TimestampMixin, Base):
         ),
         Index("ix_places_category", "category_id"),
         Index("uq_places_osm", "osm_type", "osm_id", unique=True),
+        Index("ix_places_wikidata", "wikidata_id"),
     )
