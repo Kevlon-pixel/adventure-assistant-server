@@ -18,13 +18,38 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]
 
 
-async def get_optional_user(session: SessionDep, credentials: Credentials) -> User | None:
-    """Пользователь по токену доступа либо None, если токена нет или он не действует.
-    Каталог открыт без входа, но модератору показываются и неопубликованные места."""
+async def _get_token_user(session: SessionDep, credentials: Credentials) -> User | None:
+    """Пользователь по токену доступа либо None, если токена нет или он не действует."""
     if credentials is None:
         return None
     user_id = decode_token(credentials.credentials, "access")
-    return await session.get(User, user_id) if user_id else None
+    if user_id is None:
+        return None
+    user = await session.get(User, user_id)
+    if user is None:
+        # Дальше такой запрос ждёт счётчик в Redis, и соединение с базой ему уже не нужно.
+        await session.commit()
+    return user
+
+
+TokenUser = Annotated[User | None, Depends(_get_token_user)]
+
+
+def invalid_token() -> HTTPException:
+    return HTTPException(
+        status.HTTP_401_UNAUTHORIZED,
+        "Invalid or expired token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def get_optional_user(request: Request, user: TokenUser) -> User | None:
+    """Пользователь по токену доступа либо None для гостя.
+    Гость — это запрос без заголовка Authorization. Недействующий токен — отказ, а не гость:
+    иначе приложение не узнает, что токен пора обновить, а модератор потеряет скрытые места."""
+    if user is None and "Authorization" in request.headers:
+        raise invalid_token()
+    return user
 
 
 OptionalUser = Annotated[User | None, Depends(get_optional_user)]
@@ -32,11 +57,7 @@ OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 
 async def get_current_user(user: OptionalUser) -> User:
     if user is None:
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise invalid_token()
     return user
 
 
@@ -74,17 +95,19 @@ async def enforce_rate_limit(key: str, limit: int | None = None) -> None:
         )
 
 
-def _client_address(request: Request) -> str:
+def client_address(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
 async def limit_by_address(request: Request) -> None:
     """Ограничение частоты по адресу клиента — от перебора паролей и массовой регистрации."""
-    await enforce_rate_limit(f"ip:{_client_address(request)}")
+    await enforce_rate_limit(f"ip:{client_address(request)}")
 
 
-async def limit_guests(request: Request, user: OptionalUser) -> None:
+async def limit_guests(request: Request, user: TokenUser) -> None:
     """Ограничение частоты для запросов без входа: гость пользуется маршрутами и подбором
-    плана наравне с вошедшим, но безымянных запросов с одного адреса не должно быть сколько угодно."""
+    плана наравне с вошедшим, но безымянных запросов с одного адреса не должно быть сколько угодно.
+    Запрос с недействующим токеном считается гостевым, поэтому здесь TokenUser, а не OptionalUser:
+    тот отказал бы раньше, чем запрос попадёт в счётчик."""
     if user is None:
-        await enforce_rate_limit(f"guest:{_client_address(request)}", get_settings().guest_rate_limit_per_min)
+        await enforce_rate_limit(f"guest:{client_address(request)}", get_settings().guest_rate_limit_per_min)
