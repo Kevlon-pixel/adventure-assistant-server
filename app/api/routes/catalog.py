@@ -1,6 +1,7 @@
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Path, Query, Response, status
 
 from app.api.deps import CatalogEditor, OptionalUser, SessionDep
 from app.models.catalog import Category
@@ -14,10 +15,14 @@ from app.schemas.catalog import (
     PlacePage,
     PlaceUpdate,
 )
+from app.schemas.text import Text
+from app.schemas.trip import MAX_INTEGER
 from app.services import catalog
 from app.services.catalog import PlaceSearch, PlaceSort
 
 router = APIRouter(tags=["catalog"])
+
+CategoryId = Annotated[int, Path(ge=1, le=MAX_INTEGER)]
 
 
 def _no_content() -> Response:
@@ -39,13 +44,13 @@ async def create_category(body: CategoryCreate, _: CatalogEditor, session: Sessi
 
 @router.patch("/categories/{category_id}", response_model=CategoryOut)
 async def update_category(
-    category_id: int, body: CategoryUpdate, _: CatalogEditor, session: SessionDep
+    category_id: CategoryId, body: CategoryUpdate, _: CatalogEditor, session: SessionDep
 ) -> Category:
     return await catalog.update_category(session, category_id, body)
 
 
 @router.delete("/categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_category(category_id: int, _: CatalogEditor, session: SessionDep) -> Response:
+async def delete_category(category_id: CategoryId, _: CatalogEditor, session: SessionDep) -> Response:
     await catalog.delete_category(session, category_id)
     return _no_content()
 
@@ -79,9 +84,9 @@ def _parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
 async def list_places(
     session: SessionDep,
     user: OptionalUser,
-    q: str | None = Query(default=None, max_length=200, description="Поиск по названию и описанию"),
-    categories: str | None = Query(default=None, description="Slug'и категорий через запятую"),
-    city: str | None = Query(default=None, max_length=200),
+    q: Text | None = Query(default=None, max_length=200, description="Поиск по названию и описанию"),
+    categories: Text | None = Query(default=None, description="Slug'и категорий через запятую"),
+    city: Text | None = Query(default=None, max_length=200),
     lat: float | None = Query(default=None, ge=-90, le=90),
     lon: float | None = Query(default=None, ge=-180, le=180),
     radius_m: float | None = Query(default=None, gt=0, le=500_000),
@@ -89,7 +94,7 @@ async def list_places(
     sort: PlaceSort = PlaceSort.popularity,
     include_unpublished: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_INTEGER),
 ) -> PlacePage | dict:
     if (lat is None) != (lon is None):
         raise _unprocessable("lat and lon must be given together")

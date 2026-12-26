@@ -1,11 +1,23 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
 from geoalchemy2.shape import to_shape
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.types import CategoryGroup
 from app.models.catalog import Place
+from app.schemas.text import Text
+
+# Больше в целочисленный столбец базы не помещается.
+MAX_SORT_ORDER = 2**31 - 1
+
+
+def _not_null(value: Any) -> Any:
+    """Не даёт очистить обязательное поле. Значение по умолчанию у непришедшего поля не проверяется."""
+    if value is None:
+        raise ValueError("must not be null")
+    return value
 
 
 class GeoPoint(BaseModel):
@@ -25,18 +37,22 @@ class CategoryOut(BaseModel):
 
 class CategoryCreate(BaseModel):
     slug: str = Field(min_length=1, max_length=50, pattern=r"^[a-z0-9_]+$")
-    name: str = Field(min_length=1, max_length=100)
+    name: Text = Field(min_length=1, max_length=100)
     default_visit_min: int = Field(default=60, ge=5, le=1440)
     group: CategoryGroup = CategoryGroup.other
     # Место в списке категорий; не задано — новая категория встаёт последней.
-    sort_order: int | None = None
+    sort_order: int | None = Field(default=None, ge=-MAX_SORT_ORDER, le=MAX_SORT_ORDER)
 
 
 class CategoryUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=100)
+    """Правка категории: меняются только присланные поля. Очистить поле нельзя — все обязательные."""
+
+    name: Text | None = Field(default=None, min_length=1, max_length=100)
     default_visit_min: int | None = Field(default=None, ge=5, le=1440)
     group: CategoryGroup | None = None
-    sort_order: int | None = None
+    sort_order: int | None = Field(default=None, ge=-MAX_SORT_ORDER, le=MAX_SORT_ORDER)
+
+    _required = field_validator("*")(_not_null)
 
 
 class CityOut(BaseModel):
@@ -89,7 +105,8 @@ class PlaceOut(BaseModel):
             visit_duration_min=place.visit_duration_min or place.category.default_visit_min,
             popularity=place.popularity,
             image_url=place.image_url,
-            images=place.images,
+            # До проверки правок вместо списка мог сохраниться null.
+            images=place.images or [],
             is_published=place.is_published,
             updated_at=place.updated_at,
             distance_m=round(distance_m, 1) if distance_m is not None else None,
@@ -104,34 +121,43 @@ class PlacePage(BaseModel):
 class PlaceDetails(BaseModel):
     """Необязательные сведения о месте — общие для создания и правки."""
 
-    description: str | None = None
-    address: str | None = Field(default=None, max_length=500)
-    city: str | None = Field(default=None, max_length=200)
-    opening_hours: str | None = Field(default=None, max_length=500)
-    website: str | None = Field(default=None, max_length=1000)
-    phone: str | None = Field(default=None, max_length=100)
-    wikipedia_url: str | None = Field(default=None, max_length=1000)
+    description: Text | None = None
+    address: Text | None = Field(default=None, max_length=500)
+    city: Text | None = Field(default=None, max_length=200)
+    opening_hours: Text | None = Field(default=None, max_length=500)
+    website: Text | None = Field(default=None, max_length=1000)
+    phone: Text | None = Field(default=None, max_length=100)
+    wikipedia_url: Text | None = Field(default=None, max_length=1000)
     visit_duration_min: int | None = Field(default=None, ge=5, le=1440)
-    image_url: str | None = Field(default=None, max_length=1000)
+    image_url: Text | None = Field(default=None, max_length=1000)
 
 
 class PlaceCreate(PlaceDetails):
-    name: str = Field(min_length=1, max_length=300)
-    category: str
+    name: Text = Field(min_length=1, max_length=300)
+    category: Text
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     popularity: float = Field(default=0.3, ge=0, le=1)
-    images: list[str] = Field(default_factory=list, max_length=30)
+    images: list[Text] = Field(default_factory=list, max_length=30)
     is_published: bool = True
 
 
 class PlaceUpdate(PlaceDetails):
-    """Правка места: меняются только присланные поля, явный null очищает поле."""
+    """Правка места: меняются только присланные поля, явный null очищает поле. Обязательное
+    поле очистить нельзя."""
 
-    name: str | None = Field(default=None, min_length=1, max_length=300)
-    category: str | None = None
+    name: Text | None = Field(default=None, min_length=1, max_length=300)
+    category: Text | None = None
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
     popularity: float | None = Field(default=None, ge=0, le=1)
-    images: list[str] | None = Field(default=None, max_length=30)
+    images: list[Text] | None = Field(default=None, max_length=30)
     is_published: bool | None = None
+
+    _required = field_validator("name", "category", "lat", "lon", "popularity", "is_published")(_not_null)
+
+    @field_validator("images")
+    @classmethod
+    def no_images(cls, value: list[str] | None) -> list[str]:
+        # Очищенная галерея — пустой список: null в этом поле хранить нельзя.
+        return value or []

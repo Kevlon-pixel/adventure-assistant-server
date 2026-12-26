@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Query, Response, status
 from sqlalchemy import delete, func
 from sqlalchemy.dialects.postgresql import insert
@@ -5,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.api.deps import CurrentUser, SessionDep
 from app.models.device import Device
 from app.schemas.device import DeviceIn
+from app.schemas.text import Text
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
@@ -40,7 +43,7 @@ async def register_device(body: DeviceIn, user: CurrentUser, session: SessionDep
 async def unregister_device(
     user: CurrentUser,
     session: SessionDep,
-    token: str = Query(min_length=1, max_length=512),
+    token: Annotated[Text, Query(min_length=1, max_length=512)],
 ) -> Response:
     """Отключает уведомления на устройстве: при выходе из аккаунта или по желанию пользователя."""
     await session.execute(delete(Device).where(Device.token == token, Device.user_id == user.id))

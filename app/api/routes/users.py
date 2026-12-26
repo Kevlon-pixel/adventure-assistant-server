@@ -6,6 +6,8 @@ from sqlalchemy import or_, select
 from app.api.deps import AdminUser, CurrentUser, SessionDep
 from app.models.catalog import Category
 from app.models.user import Role, User
+from app.schemas.text import Text
+from app.schemas.trip import MAX_INTEGER
 from app.schemas.user import RoleUpdate, UserOut, UserUpdate
 
 router = APIRouter(tags=["users"])
@@ -37,14 +39,15 @@ async def update_me(body: UserUpdate, user: CurrentUser, session: SessionDep) ->
 async def list_users(
     _: AdminUser,
     session: SessionDep,
-    q: str | None = Query(default=None, max_length=100),
+    q: Text | None = Query(default=None, max_length=100),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_INTEGER),
 ) -> list[User]:
     query = select(User).order_by(User.created_at.desc()).limit(limit).offset(offset)
     if q:
-        pattern = f"%{q}%"
-        query = query.where(or_(User.email.ilike(pattern), User.display_name.ilike(pattern)))
+        query = query.where(
+            or_(User.email.icontains(q, autoescape=True), User.display_name.icontains(q, autoescape=True))
+        )
     return list(await session.scalars(query))
 
 

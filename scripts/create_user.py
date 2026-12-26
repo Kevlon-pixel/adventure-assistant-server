@@ -11,11 +11,20 @@ import asyncio
 import getpass
 import os
 
-from sqlalchemy import select
+from pydantic import EmailStr, TypeAdapter, ValidationError
+from sqlalchemy import delete, select
 
 from app.core.db import dispose_engine, get_sessionmaker
 from app.core.security import hash_password
-from app.models import Role, User
+from app.models import Role, User, UserSession
+
+
+def checked_email(value: str) -> str:
+    """Почта в том же виде, в каком её принимает и хранит API: с другой пользователь не войдёт."""
+    try:
+        return TypeAdapter(EmailStr).validate_python(value).lower()
+    except ValidationError:
+        raise SystemExit(f"Недопустимая почта: {value}") from None
 
 
 async def create_or_update(email: str, role: Role, name: str, password: str | None) -> str:
@@ -32,6 +41,8 @@ async def create_or_update(email: str, role: Role, name: str, password: str | No
             user.role = role
             if password:
                 user.password_hash = hash_password(password)
+                # Старый пароль могли узнать: войти заново придётся на всех устройствах.
+                await session.execute(delete(UserSession).where(UserSession.user_id == user.id))
             action = "обновлён"
         await session.commit()
     return action
@@ -43,6 +54,7 @@ async def main() -> None:
     parser.add_argument("--role", choices=[r.value for r in Role], default=Role.admin.value)
     parser.add_argument("--name", default="Администратор")
     args = parser.parse_args()
+    email = checked_email(args.email)
 
     password = os.environ.get("PLANNER_PASSWORD")
     if password is None:
@@ -51,10 +63,10 @@ async def main() -> None:
         raise SystemExit("Пароль должен быть не короче 8 символов.")
 
     try:
-        action = await create_or_update(args.email.lower(), Role(args.role), args.name, password or None)
+        action = await create_or_update(email, Role(args.role), args.name, password or None)
     finally:
         await dispose_engine()
-    print(f"Пользователь {args.email.lower()} {action}, роль: {args.role}")
+    print(f"Пользователь {email} {action}, роль: {args.role}")
 
 
 if __name__ == "__main__":

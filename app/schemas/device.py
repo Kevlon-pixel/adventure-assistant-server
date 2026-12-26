@@ -4,10 +4,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.types import MAX_REMINDER_LEAD_MIN
+from app.schemas.text import Text
 
 
 class DeviceIn(BaseModel):
-    token: str = Field(min_length=1, max_length=512)
+    token: Text = Field(min_length=1, max_length=512)
     platform: Literal["android", "ios"]
     # Название пояса по базе IANA, например Europe/Kaliningrad.
     timezone: str = Field(min_length=1, max_length=64)

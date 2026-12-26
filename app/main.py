@@ -1,8 +1,13 @@
 import logging
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -43,6 +48,38 @@ async def _domain_error(_: Request, error: DomainError) -> JSONResponse:
     return JSONResponse({"detail": str(error)}, status_code=code)
 
 
+# Глубже этого уровня отклонённое значение в ответ не попадает.
+_MAX_INPUT_DEPTH = 50
+
+
+def _json_safe(value: Any, depth: int = 0) -> Any:
+    """Копия значения, которую можно записать в JSON: нечисла становятся `null`,
+    незаписываемые символы — знаком замены."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, dict | list | tuple):
+        if depth >= _MAX_INPUT_DEPTH:
+            return None
+        if isinstance(value, dict):
+            return {_json_safe(k, depth + 1): _json_safe(v, depth + 1) for k, v in value.items()}
+        return [_json_safe(item, depth + 1) for item in value]
+    return value
+
+
+async def _validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+    """Стандартный ответ 422. Он повторяет отклонённое значение, а разбор JSON пропускает и то,
+    что обратно не записать: NaN, 1e400, половину суррогатной пары. Тогда значение очищается."""
+    try:
+        return await request_validation_exception_handler(request, error)
+    except (ValueError, RecursionError):
+        detail = jsonable_encoder(_json_safe(error.errors()))
+        return JSONResponse({"detail": detail}, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Travel Planner API", version="0.1.0", lifespan=lifespan)
@@ -53,6 +90,7 @@ def create_app() -> FastAPI:
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
 
     app.add_exception_handler(DomainError, _domain_error)
+    app.add_exception_handler(RequestValidationError, _validation_error)
 
     api = APIRouter(prefix="/api/v1")
     for module in (auth, users, catalog, trips, routing, uploads, devices):
