@@ -1,4 +1,12 @@
-from app.models import Role
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import JSON
+
+from app.core.db import get_sessionmaker
+from app.models import Place, Role
+from app.services.storage import referenced_media
 
 # Опорные точки в Калининграде.
 CATHEDRAL = (54.7065, 20.5120)
@@ -60,6 +68,51 @@ async def test_geo_search(client, make_place):
     assert (await client.get("/places", params={"sort": "distance"})).status_code == 422
     assert (await client.get("/places", params={"lat": 54.7})).status_code == 422
     assert (await client.get("/places", params={"bbox": "1,2,3"})).status_code == 422
+
+
+WORLD = {
+    "Калининград": (54.7065, 20.5120),
+    "Мурманск": (68.97, 33.07),
+    "Владивосток": (43.12, 131.89),
+    "Уэлен": (66.16, -169.81),
+    "Окленд": (-36.85, 174.76),
+    "Лима": (-12.05, -77.04),
+    "Нулевой остров": (0.0, 0.0),
+    "Полюс": (-90.0, 0.0),
+}
+
+
+@pytest.mark.parametrize(
+    ("bbox", "expected"),
+    [
+        ("-180,-90,180,90", set(WORLD)),
+        # Карту отдалили сильнее, чем есть мира.
+        ("-200,-100,200,100", set(WORLD)),
+        ("-180,0,180,90", {"Калининград", "Мурманск", "Владивосток", "Уэлен", "Нулевой остров"}),
+        ("-175,-80,175,80", set(WORLD) - {"Полюс"}),
+        ("-100,-60,100,60", {"Калининград", "Лима", "Нулевой остров"}),
+        ("0,-90,180,90", set(WORLD) - {"Уэлен", "Лима"}),
+        # Параллель, а не дуга: у дуги между углами 54° и 0…140° середина выше 70°.
+        ("0,54,140,60", {"Калининград"}),
+        ("20,-90,21,90", {"Калининград"}),
+        # Через 180-й меридиан, обеими записями.
+        ("130,-50,-160,70", {"Владивосток", "Уэлен", "Окленд"}),
+        ("130,-50,200,70", {"Владивосток", "Уэлен", "Окленд"}),
+        ("-230,-50,-160,70", {"Владивосток", "Уэлен", "Окленд"}),
+        ("170,60,-165,70", {"Уэлен"}),
+        # Обычные рамки: как и раньше.
+        ("20,54,21,55", {"Калининград"}),
+        ("21,55,20,54", {"Калининград"}),
+        ("174,-37,-178,-36", {"Окленд"}),
+    ],
+)
+async def test_wide_bbox(client, make_place, bbox, expected):
+    for name, (lat, lon) in WORLD.items():
+        await make_place(name, lat, lon)
+    response = await client.get("/places", params={"bbox": bbox})
+    assert response.status_code == 200
+    assert {p["name"] for p in response.json()["items"]} == expected
+    assert response.json()["total"] == len(expected)
 
 
 async def test_only_editors_change_catalog(client, make_account):
@@ -166,3 +219,285 @@ async def test_cities_are_derived_from_places(client, make_place):
     # Центр города — середина между его местами.
     assert abs(cities[0]["lat"] - (CATHEDRAL[0] + AMBER_MUSEUM[0]) / 2) < 1e-3
     assert abs(cities[0]["lon"] - (CATHEDRAL[1] + AMBER_MUSEUM[1]) / 2) < 1e-3
+
+
+async def synced(client, account, **body) -> dict:
+    response = await client.post("/sync", json=body, headers=account.headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def trip_with(place_id: str) -> tuple[dict, dict]:
+    now = datetime.now(UTC).isoformat()
+    trip = {
+        "id": str(uuid.uuid4()),
+        "title": "Калининград",
+        "start_date": "2027-05-01",
+        "end_date": "2027-05-03",
+        "updated_at": now,
+    }
+    item = {
+        "id": str(uuid.uuid4()),
+        "trip_id": trip["id"],
+        "place_id": place_id,
+        "day_index": 0,
+        "position": 0,
+        "updated_at": now,
+    }
+    return trip, item
+
+
+def later(row: dict, seconds: int = 5, **changes) -> dict:
+    moment = datetime.fromisoformat(row["updated_at"]) + timedelta(seconds=seconds)
+    return row | {"updated_at": moment.isoformat()} | changes
+
+
+async def stored_place(place_id: str) -> Place | None:
+    async with get_sessionmaker()() as session:
+        return await session.get(Place, uuid.UUID(place_id))
+
+
+async def test_removed_place_stays_in_trips(client, make_account, make_place):
+    owner, moderator = await make_account(), await make_account(Role.moderator)
+    place_id = await make_place("Музей янтаря", *AMBER_MUSEUM)
+    trip, item = trip_with(place_id)
+    first = await synced(client, owner, trips=[trip], items=[item])
+    assert first["rejected"] == []
+
+    url = f"/places/{place_id}"
+    assert (await client.delete(url, headers=moderator.headers)).status_code == 204
+    # Для каталога места нет, в том числе для модератора.
+    drafts = await client.get("/places", params={"include_unpublished": True}, headers=moderator.headers)
+    assert drafts.json() == {"items": [], "total": 0}
+    assert (await client.get(url)).status_code == 404
+    assert (await client.get(url, headers=moderator.headers)).status_code == 404
+    edit = await client.patch(url, json={"is_published": True}, headers=moderator.headers)
+    assert edit.status_code == 404
+    assert (await client.delete(url, headers=moderator.headers)).status_code == 404
+
+    # Новое устройство получает пункт вместе с названием и координатами места.
+    fresh = await synced(client, owner, cursor=0)
+    assert fresh["items"][0]["place_id"] == place_id
+    assert (fresh["places"][0]["name"], fresh["places"][0]["lat"]) == ("Музей янтаря", AMBER_MUSEUM[0])
+
+    # Пункт со скрытым местом можно править, и новый с ним тоже принимается.
+    _, another = trip_with(place_id)
+    another["trip_id"] = trip["id"]
+    pushed = await synced(
+        client, owner, cursor=first["cursor"], items=[later(item, duration_min=90), another]
+    )
+    assert pushed["rejected"] == []
+    assert {i["place_id"] for i in pushed["items"]} == {place_id}
+    assert [p["id"] for p in pushed["places"]] == [place_id]
+
+
+async def test_place_outside_trips_is_deleted(client, make_account, make_place):
+    owner, moderator = await make_account(), await make_account(Role.moderator)
+    unused = await make_place("Блошиный рынок", *CATHEDRAL)
+    in_deleted_trip = await make_place("Музей янтаря", *AMBER_MUSEUM)
+    trip, item = trip_with(in_deleted_trip)
+    await synced(client, owner, trips=[trip], items=[item])
+    deleted = later(trip, 5, deleted_at=later(trip)["updated_at"])
+    cursor = (await synced(client, owner, trips=[deleted]))["cursor"]
+
+    for place_id in (unused, in_deleted_trip):
+        assert (await client.delete(f"/places/{place_id}", headers=moderator.headers)).status_code == 204
+        assert await stored_place(place_id) is None
+    # Устройствам об этом знать незачем: поездка удалена.
+    assert (await synced(client, owner, cursor=cursor))["items"] == []
+
+    # Поездку вернули более поздней правкой: пункт не остался без названия.
+    restored = (await synced(client, owner, cursor=cursor, trips=[later(trip, 60)]))["items"][0]
+    assert (restored["place_id"], restored["custom_title"]) == (None, "Музей янтаря")
+    assert (restored["custom_lat"], restored["custom_lon"]) == AMBER_MUSEUM
+
+
+async def test_removed_places_do_not_hold_their_category(client, make_account, make_place):
+    moderator = await make_account(Role.moderator)
+    created = await client.post(
+        "/categories", json={"slug": "test_food", "name": "Гастрономия"}, headers=moderator.headers
+    )
+    place_id = await make_place("Рыбная биржа", *CATHEDRAL, category="test_food", wikidata_id="Q1")
+    await client.delete(f"/places/{place_id}", headers=moderator.headers)
+
+    url = f"/categories/{created.json()['id']}"
+    assert (await client.delete(url, headers=moderator.headers)).status_code == 204
+    assert (await stored_place(place_id)).category.slug == "sight"
+
+
+async def test_deleted_category_leaves_interests(client, make_account):
+    moderator = await make_account(Role.moderator)
+    created = await client.post(
+        "/categories", json={"slug": "test_food", "name": "Гастрономия"}, headers=moderator.headers
+    )
+    user = await make_account(interests=["park", "test_food", "museum"])
+    other = await make_account(interests=["castle"])
+
+    url = f"/categories/{created.json()['id']}"
+    assert (await client.delete(url, headers=moderator.headers)).status_code == 204
+    interests = (await client.get("/users/me", headers=user.headers)).json()["interests"]
+    assert interests == ["park", "museum"]
+    saved = await client.patch("/users/me", json={"interests": interests}, headers=user.headers)
+    assert saved.status_code == 200
+    assert (await client.get("/users/me", headers=other.headers)).json()["interests"] == ["castle"]
+
+
+async def test_null_clears_only_optional_fields(client, make_account, make_place):
+    moderator = await make_account(Role.moderator)
+    url = f"/places/{await make_place('Музей янтаря', *AMBER_MUSEUM, images=['/media/a.jpg'], city='Город')}"
+    for field in ("name", "category", "lat", "lon", "popularity", "is_published"):
+        refused = await client.patch(url, json={field: None}, headers=moderator.headers)
+        assert refused.status_code == 422, field
+        assert refused.json()["detail"][0]["loc"] == ["body", field]
+
+    cleared = await client.patch(url, json={"images": None, "city": None}, headers=moderator.headers)
+    assert cleared.status_code == 200
+    assert (cleared.json()["images"], cleared.json()["city"]) == ([], None)
+    # В базе тоже список: JSON null ответ скрыл бы, а запросы к столбцу на нём падают.
+    assert (await stored_place(url.removeprefix("/places/"))).images == []
+    assert (await client.get("/places")).json()["items"][0]["images"] == []
+
+    category = (await client.get("/categories")).json()[0]
+    for field in ("name", "default_visit_min", "group", "sort_order"):
+        refused = await client.patch(
+            f"/categories/{category['id']}", json={field: None}, headers=moderator.headers
+        )
+        assert refused.status_code == 422, field
+
+
+async def test_place_with_null_images_does_not_break_the_catalog(client, make_account, make_place):
+    owner = await make_account()
+    # Так место портила правка с images = null.
+    place_id = await make_place("Музей янтаря", *AMBER_MUSEUM, images=JSON.NULL)
+    trip, item = trip_with(place_id)
+
+    assert (await client.get("/places")).json()["items"][0]["images"] == []
+    assert (await client.get(f"/places/{place_id}")).status_code == 200
+    assert (await synced(client, owner, trips=[trip], items=[item]))["places"][0]["images"] == []
+    async with get_sessionmaker()() as session:
+        assert await referenced_media(session) == set()
+
+
+@pytest.mark.parametrize("bad", [r"\u0000", r"\ud800"])
+async def test_unstorable_characters_are_refused(client, make_account, make_place, bad):
+    admin = await make_account(Role.admin)
+    place_id = await make_place("Музей янтаря", *AMBER_MUSEUM)
+    category_id = (await client.get("/categories")).json()[0]["id"]
+    text = f'"текст{bad}"'
+    place = {"category": '"museum"', "lat": "54.7", "lon": "20.5", "name": '"Музей"'}
+    requests = [
+        *(
+            ("PATCH", f"/places/{place_id}", {field: text})
+            for field in ("name", "description", "address", "city", "image_url", "category")
+        ),
+        ("PATCH", f"/places/{place_id}", {"images": f"[{text}]"}),
+        ("POST", "/places", place | {"name": text}),
+        ("POST", "/places", place | {"images": f"[{text}]"}),
+        ("PATCH", f"/categories/{category_id}", {"name": text}),
+        ("PATCH", "/users/me", {"display_name": text}),
+        ("PATCH", "/users/me", {"interests": f"[{text}]"}),
+        ("PUT", "/devices", {"token": text, "platform": '"android"', "timezone": '"UTC"'}),
+    ]
+    headers = {**admin.headers, "Content-Type": "application/json"}
+    for method, url, fields in requests:
+        # Тело собирается вручную: httpx половину суррогатной пары не запишет.
+        body = "{" + ", ".join(f'"{name}": {value}' for name, value in fields.items()) + "}"
+        response = await client.request(method, url, content=body.encode(), headers=headers)
+        assert response.status_code == 422, (method, url, fields)
+    login = f'{{"email": "{admin.email}", "password": {text}}}'
+    refused = await client.post("/auth/login", content=login.encode(), headers=headers)
+    assert refused.status_code == 401
+
+
+async def test_unstorable_characters_in_search(client, make_account):
+    admin = await make_account(Role.admin)
+    for url in ("/places?q=%00", "/places?city=%00", "/places?categories=%00", "/admin/users?q=%00"):
+        assert (await client.get(url, headers=admin.headers)).status_code == 422, url
+    assert (await client.delete("/devices?token=%00", headers=admin.headers)).status_code == 422
+    # Недописанный символ в адресе заменяется знаком замены, и искать его можно.
+    assert (await client.get("/places?q=%ED%A0%80")).status_code == 200
+
+
+@pytest.mark.parametrize("bad", [r"\u0000", r"\ud800"])
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("/recommendations/plan", '{"start": {"lat": 54.7, "lon": 20.5}, "days": 1, "interests": [%s]}'),
+        (
+            "/recommendations/trip-plan",
+            '{"destinations": [{"name": "Город", "lat": 54.7, "lon": 20.5, "radius_km": 5, "days": 1}],'
+            ' "interests": [%s]}',
+        ),
+        (
+            "/recommendations/trip-plan",
+            '{"destinations": [{"name": %s, "lat": 1, "lon": 1, "radius_km": 5, "days": 1}]}',
+        ),
+        ("/areas", '{"lat": 54.7, "lon": 20.5, "name": %s}'),
+    ],
+)
+async def test_unstorable_characters_in_planning(client, url, body, bad):
+    content = (body % f'"a{bad}"').encode()
+    response = await client.post(url, content=content, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422, response.text
+
+
+async def test_numbers_beyond_the_database_range(client, make_account):
+    admin = await make_account(Role.admin)
+    area = uuid.uuid4()
+    for url in ("/places", f"/areas/{area}/hotels", "/admin/users"):
+        for offset in (2**31, 10**30):
+            response = await client.get(url, params={"offset": offset}, headers=admin.headers)
+            assert response.status_code == 422, (url, offset)
+    for url in ("/places", "/admin/users"):
+        response = await client.get(url, params={"offset": 2**31 - 1}, headers=admin.headers)
+        assert response.status_code == 200, url
+
+    def category(slug: str, **extra) -> dict:
+        return {"slug": slug, "name": "Проверка", **extra}
+
+    for order in (2**31, -(10**30)):
+        body = category("test_far", sort_order=order)
+        refused = await client.post("/categories", json=body, headers=admin.headers)
+        assert refused.status_code == 422
+    last = category("test_last", sort_order=2**31 - 1)
+    created = await client.post("/categories", json=last, headers=admin.headers)
+    assert created.status_code == 201
+    url = f"/categories/{created.json()['id']}"
+    moved = await client.patch(url, json={"sort_order": 2**31}, headers=admin.headers)
+    assert moved.status_code == 422
+    # Следующему номеру места уже нет, но категория всё равно создаётся.
+    after = await client.post("/categories", json=category("test_next"), headers=admin.headers)
+    assert after.status_code == 201
+
+
+async def test_category_number_beyond_the_database_range(client, make_account):
+    moderator = await make_account(Role.moderator)
+    for number in (2**31, 10**30, -(2**31) - 1):
+        url = f"/categories/{number}"
+        renamed = await client.patch(url, json={"name": "Проверка"}, headers=moderator.headers)
+        assert renamed.status_code == 422
+        assert (await client.delete(url, headers=moderator.headers)).status_code == 422
+    assert (await client.delete("/categories/2147483647", headers=moderator.headers)).status_code == 404
+
+
+async def test_search_takes_special_characters_literally(client, make_account, make_place):
+    await make_place("Скидка 50% \\ день_ночь", *CATHEDRAL, city="Го_род\\")
+    await make_place("Скидка 500 день-ночь", *AMBER_MUSEUM, city="Город", description="Без знаков")
+
+    async def found(**params) -> int:
+        response = await client.get("/places", params=params)
+        assert response.status_code == 200, params
+        return response.json()["total"]
+
+    for q in ("50%", "\\", "день_ночь", "%", "_"):
+        assert await found(q=q) == 1, q
+    assert await found(q="скидка") == 2
+    assert await found(city="го_РОД\\") == 1
+    assert await found(city="город") == 1
+    for city in ("\\", "%", "Го%", "_____"):
+        assert await found(city=city) == 0, city
+
+    admin = await make_account(Role.admin)
+    for q, total in (("%", 0), ("_", 0), ("\\", 0), ("EXAMPLE.com", 1)):
+        listed = await client.get("/admin/users", params={"q": q}, headers=admin.headers)
+        assert listed.status_code == 200 and len(listed.json()) == total, q

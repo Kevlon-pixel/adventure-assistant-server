@@ -14,7 +14,18 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api.routes import areas, auth, catalog, destinations, devices, routing, trips, uploads, users
+from app.api.routes import (
+    areas,
+    auth,
+    catalog,
+    destinations,
+    devices,
+    routing,
+    trip_plan,
+    trips,
+    uploads,
+    users,
+)
 from app.core.cache import close_cache, get_cache
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_sessionmaker
@@ -104,7 +115,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(RequestValidationError, _validation_error)
 
     api = APIRouter(prefix="/api/v1")
-    for module in (auth, users, catalog, destinations, areas, trips, routing, uploads, devices):
+    for module in (auth, users, catalog, destinations, areas, trips, routing, trip_plan, uploads, devices):
         api.include_router(module.router)
     app.include_router(api)
 
