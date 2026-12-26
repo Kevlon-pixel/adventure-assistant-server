@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import delete, text
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.types import MAX_REMINDER_LEAD_MIN
@@ -61,11 +62,33 @@ _DAY = timedelta(days=1)
 async def _claim(session: AsyncSession, key: dict) -> bool:
     """Ставит отметку «напоминание отправлено» и сразу фиксирует её. Если серверов
     несколько, напоминание отправит только тот, кто успел поставить отметку первым."""
-    claimed = await session.execute(
-        insert(ReminderSent).values(**key).on_conflict_do_nothing().returning(ReminderSent.item_id)
-    )
-    await session.commit()
+    try:
+        claimed = await session.execute(
+            insert(ReminderSent).values(**key).on_conflict_do_nothing().returning(ReminderSent.item_id)
+        )
+        await session.commit()
+    except IntegrityError:
+        # Устройство или пункт только что исчезли — напоминать некому или не о чем.
+        await session.rollback()
+        return False
     return claimed.first() is not None
+
+
+async def _settle(session: AsyncSession, key: dict, result: SendResult) -> None:
+    """Записывает исход отправки. Отметка об отправленном и об отклонённом остаётся."""
+    if result is SendResult.unregistered:
+        # На это устройство больше ничего не дойдёт — забываем его.
+        await session.execute(delete(Device).where(Device.id == key["device_id"]))
+    elif result is SendResult.failed:
+        # Временный сбой: отметка снимается, при следующей проверке попробуем снова.
+        await session.execute(
+            delete(ReminderSent).where(
+                ReminderSent.item_id == key["item_id"],
+                ReminderSent.device_id == key["device_id"],
+                ReminderSent.event_at == key["event_at"],
+            )
+        )
+    await session.commit()
 
 
 async def send_due_reminders(
@@ -75,7 +98,10 @@ async def send_due_reminders(
     выбранного на устройстве, а если он не выбран — не больше `lead`.
 
     Уже начавшиеся события пропускаются: напоминать о них поздно. Возвращает число
-    отправленных уведомлений."""
+    отправленных уведомлений.
+
+    При остановке процесса начатые отправки доводятся до конца, остальные напоминания
+    остаются без отметки: их отправит следующий запуск."""
     params = {
         "now": now,
         "lead_min": int(lead.total_seconds() // 60),
@@ -85,52 +111,51 @@ async def send_due_reminders(
     }
     rows = (await session.execute(_DUE_QUERY, params)).mappings().all()
 
-    # Отметка ставится до отправки: так напоминание не уйдёт дважды.
-    due = []
-    for row in rows:
-        key = {"item_id": row["item_id"], "device_id": row["device_id"], "event_at": row["event_at"]}
-        if await _claim(session, key):
-            due.append((row, key))
-
     # Отправка идёт одновременно: одно зависшее устройство не задерживает остальные.
     limit = asyncio.Semaphore(SEND_CONCURRENCY)
+    # А сессия базы одна на всех, и пользоваться ею можно только по очереди.
+    database = asyncio.Lock()
+    stopping = False
 
     async def send(row) -> SendResult:
-        async with limit:
-            try:
-                return await sender.send(
-                    row["token"],
-                    {
-                        "type": "item_reminder",
-                        "item_id": str(row["item_id"]),
-                        "trip_id": str(row["trip_id"]),
-                        "title": row["title"],
-                        "body": f"Начало в {row['start_time']:%H:%M} · {row['trip_title']}",
-                    },
-                    ttl_s=int((row["event_at"] - now).total_seconds()),
-                )
-            except Exception:
-                # Сбой одной отправки не должен срывать остальные.
-                log.exception("reminder send failed")
-                return SendResult.failed
-
-    results = await asyncio.gather(*(send(row) for row, _ in due))
-
-    sent = 0
-    for (row, key), result in zip(due, results, strict=True):
-        if result is SendResult.sent:
-            sent += 1
-        elif result is SendResult.unregistered:
-            # На это устройство больше ничего не дойдёт — забываем его.
-            await session.execute(delete(Device).where(Device.id == row["device_id"]))
-        else:
-            # Временный сбой: отметка снимается, при следующей проверке попробуем снова.
-            await session.execute(
-                delete(ReminderSent).where(
-                    ReminderSent.item_id == key["item_id"],
-                    ReminderSent.device_id == key["device_id"],
-                    ReminderSent.event_at == key["event_at"],
-                )
+        try:
+            return await sender.send(
+                row["token"],
+                {
+                    "type": "item_reminder",
+                    "item_id": str(row["item_id"]),
+                    "trip_id": str(row["trip_id"]),
+                    "title": row["title"],
+                    "body": f"Начало в {row['start_time']:%H:%M} · {row['trip_title']}",
+                },
+                ttl_s=int((row["event_at"] - now).total_seconds()),
             )
-    await session.commit()
-    return sent
+        except Exception:
+            # Сбой одной отправки не должен срывать остальные.
+            log.exception("reminder send failed")
+            return SendResult.failed
+
+    async def deliver(row) -> bool:
+        key = {"item_id": row["item_id"], "device_id": row["device_id"], "event_at": row["event_at"]}
+        async with limit:
+            # Отметка ставится до отправки, чтобы напоминание не ушло дважды, но вплотную к ней:
+            # если процесс пропадёт, без напоминания останутся только начатые отправки.
+            async with database:
+                if stopping or not await _claim(session, key):
+                    return False
+            result = await send(row)
+            async with database:
+                await _settle(session, key, result)
+            return result is SendResult.sent
+
+    work = asyncio.gather(*(deliver(row) for row in rows), return_exceptions=True)
+    try:
+        outcomes = await asyncio.shield(work)
+    except asyncio.CancelledError:
+        stopping = True
+        await work
+        raise
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    return sum(outcomes)

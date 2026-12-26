@@ -2,9 +2,12 @@
 
 import io
 import os
+import struct
 import uuid
+import zlib
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from PIL import Image
 
 from app.core.config import get_settings
@@ -143,6 +146,85 @@ async def test_cleanup_removes_only_old_unreferenced_images(client, make_account
     assert await cleanup() == 1
     assert not stored(in_note).exists()
     assert stored(in_place).exists()
+
+
+def png_header(width: int, height: int) -> bytes:
+    """Заголовок PNG без самих пикселей: до их чтения дойти не должно."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    size = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size) + chunk(b"IDAT", b"") + chunk(b"IEND", b"")
+
+
+@pytest.mark.parametrize("size", [(8063, 8063), (12000, 12000), (30000, 30000)])
+async def test_image_with_too_many_pixels_is_refused(client, make_account, size):
+    account = await make_account()
+    files = {"file": ("photo.png", png_header(*size), "image/png")}
+    response = await client.post("/uploads/images", files=files, headers=account.headers)
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Image is too large"}
+
+
+async def test_formats_that_need_more_memory_have_a_lower_limit(client, make_account):
+    account = await make_account()
+    for size, status in (((5200, 5000), 413), ((400, 300), 201)):
+        buffer = io.BytesIO()
+        Image.new("RGB", size).save(buffer, format="WEBP")
+        files = {"file": ("photo.webp", buffer.getvalue(), "image/webp")}
+        response = await client.post("/uploads/images", files=files, headers=account.headers)
+        assert response.status_code == status
+
+
+async def test_large_photo_is_reduced_and_turned(client, make_account):
+    account = await make_account()
+    photo = Image.new("RGB", (5000, 3000), (200, 40, 40))
+    photo.paste((40, 40, 200), (2500, 0, 5000, 3000))
+    exif = Image.Exif()
+    exif[0x0112] = 6  # снято боком: при показе повернуть на 90° по часовой стрелке
+    buffer = io.BytesIO()
+    photo.save(buffer, format="JPEG", exif=exif)
+    files = {"file": ("photo.jpg", buffer.getvalue(), "image/jpeg")}
+    response = await client.post("/uploads/images", files=files, headers=account.headers)
+    assert response.status_code == 201
+
+    saved = Image.open(stored(response.json()["url"]))
+    assert saved.size == (1229, 2048)
+    # Левая половина снимка оказалась наверху.
+    assert saved.getpixel((600, 100))[0] > 150 and saved.getpixel((600, 1900))[2] > 150
+
+
+async def test_photos_of_a_deleted_trip_wait_for_its_return(client, make_account):
+    account = await make_account()
+    photo = await upload(client, account)
+    age(photo, hours=24 * 400)
+    now = datetime.now(UTC)
+    trip = {
+        "id": str(uuid.uuid4()),
+        "title": "Поездка",
+        "start_date": "2027-05-01",
+        "end_date": "2027-05-02",
+        "updated_at": now.isoformat(),
+    }
+    note = {
+        "id": str(uuid.uuid4()),
+        "trip_id": trip["id"],
+        "photos": [photo],
+        "created_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+    }
+    moment = (now + timedelta(seconds=5)).isoformat()
+    for body in (
+        {"trips": [trip], "notes": [note]},
+        {"trips": [trip | {"updated_at": moment, "deleted_at": moment}]},
+    ):
+        response = await client.post("/sync", json=body, headers=account.headers)
+        assert response.status_code == 200 and response.json()["rejected"] == []
+
+    # Устройство, бывшее без сети, может прислать правку поездки когда угодно.
+    await cleanup()
+    assert stored(photo).exists()
 
 
 async def test_health_and_metrics(client):

@@ -1,12 +1,14 @@
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select
 
 from app.core.db import get_sessionmaker
 from app.models import Device, ReminderSent
 from app.services.push import SendResult
-from app.services.reminders import send_due_reminders
+from app.services.reminders import SEND_CONCURRENCY, send_due_reminders
 
 LEAD = timedelta(minutes=30)
 # Калининград — UTC+2 круглый год: 10:30 по местному — это 08:30 UTC.
@@ -233,3 +235,104 @@ async def test_device_registration(client, make_account):
     ).status_code == 204
     async with get_sessionmaker()() as session:
         assert (await session.scalars(select(Device))).all() == []
+
+
+async def marks() -> int:
+    async with get_sessionmaker()() as session:
+        return len((await session.scalars(select(ReminderSent))).all())
+
+
+async def test_rejected_message_keeps_the_device_and_is_not_repeated(client, make_account):
+    account = await make_account()
+    await register(client, account)
+    await plan_item(client, account)
+
+    assert await run(FakeSender(SendResult.rejected), EVENT_UTC - timedelta(minutes=20)) == 0
+    async with get_sessionmaker()() as session:
+        assert len((await session.scalars(select(Device))).all()) == 1
+    # То же сообщение отклонят и в следующий раз.
+    sender = FakeSender()
+    assert await run(sender, EVENT_UTC - timedelta(minutes=19)) == 0
+    assert sender.sent == []
+
+
+async def test_dead_device_with_several_reminders(client, make_account):
+    account = await make_account()
+    await register(client, account)
+    for _ in range(SEND_CONCURRENCY + 2):
+        await plan_item(client, account)
+
+    assert await run(FakeSender(SendResult.unregistered), EVENT_UTC - timedelta(minutes=5)) == 0
+    async with get_sessionmaker()() as session:
+        assert (await session.scalars(select(Device))).all() == []
+
+
+class SlowSender(FakeSender):
+    """Держит отправку, пока её не отпустят."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.busy = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def send(self, token: str, data: dict[str, str], ttl_s: int) -> SendResult:
+        if len(self.sent) + 1 >= SEND_CONCURRENCY:
+            self.busy.set()
+        self.sent.append((token, data, ttl_s))
+        await self.go.wait()
+        return self.result
+
+
+async def stopped(sender: SlowSender, now: datetime) -> None:
+    """Останавливает рассылку на середине, как это делает worker."""
+    task = asyncio.create_task(run(sender, now))
+    await asyncio.wait_for(sender.busy.wait(), 10)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    sender.go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_stopped_worker_neither_loses_nor_repeats_reminders(client, make_account):
+    account = await make_account()
+    await register(client, account)
+    planned = {(await plan_item(client, account))[1]["id"] for _ in range(SEND_CONCURRENCY + 3)}
+
+    first = SlowSender()
+    await stopped(first, EVENT_UTC - timedelta(minutes=20))
+    # Начатое доведено до конца, остальное не помечено.
+    assert len(first.sent) == await marks() == SEND_CONCURRENCY
+
+    second = FakeSender()
+    assert await run(second, EVENT_UTC - timedelta(minutes=19)) == 3
+    sent = [data["item_id"] for _, data, _ in first.sent + second.sent]
+    assert len(sent) == len(planned) and set(sent) == planned
+
+
+async def test_failure_during_stop_is_retried_later(client, make_account):
+    account = await make_account()
+    await register(client, account)
+    for _ in range(SEND_CONCURRENCY):
+        await plan_item(client, account)
+
+    sender = SlowSender()
+    sender.result = SendResult.failed
+    await stopped(sender, EVENT_UTC - timedelta(minutes=20))
+    assert await marks() == 0
+
+
+async def test_only_started_sends_are_marked(client, make_account):
+    """Процесс, убитый посреди рассылки, теряет не всю очередь, а только начатые отправки."""
+    account = await make_account()
+    await register(client, account)
+    for _ in range(SEND_CONCURRENCY + 3):
+        await plan_item(client, account)
+
+    sender = SlowSender()
+    task = asyncio.create_task(run(sender, EVENT_UTC - timedelta(minutes=20)))
+    await asyncio.wait_for(sender.busy.wait(), 10)
+    assert await marks() == SEND_CONCURRENCY
+    sender.go.set()
+    assert await task == SEND_CONCURRENCY + 3

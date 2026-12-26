@@ -509,6 +509,51 @@ async def test_refresh_follows_the_source_only_inside_the_area(client, web, ask,
     assert (await places())["Музей из поездки"].is_published
 
 
+async def test_place_removed_by_moderator_does_not_return(client, web, ask, make_account):
+    web.elements = [
+        osm(1, "Музей Земли", LAT, LON),
+        osm(2, "Музей из поездки", LAT + 0.002, LON),
+        osm(3, "Дворец", LAT + 0.004, LON),
+    ]
+    area = await ask()
+    await load(web)
+    before = await places()
+    moderator = await make_account(role="moderator")
+    await put_in_trip(moderator.id, before["Музей из поездки"].id)
+    for name in ("Музей Земли", "Музей из поездки"):
+        response = await client.delete(f"/places/{before[name].id}", headers=moderator.headers)
+        assert response.status_code == 204
+
+    await refresh(client, web, area, ask)
+    assert [p["name"] for p in (await client.get("/places")).json()["items"]] == ["Дворец"]
+    assert (await client.get(f"/areas/{area['id']}")).json()["places_count"] == 1
+
+
+async def test_removed_place_is_recognised_under_another_identifier(client, web, ask, make_account):
+    def drawn(id: int, kind: str) -> list[dict]:
+        return [
+            osm(id, "Дворец Дадиани", LAT + 0.0002, LON, kind, wikidata="Q1", **CASTLE),
+            osm(id + 1, "Музей Земли", LAT + 0.0102, LON, kind),
+        ]
+
+    web.elements = drawn(1, "node")
+    area = await ask()
+    await load(web)
+    moderator = await make_account(role="moderator")
+    for place in (await places()).values():
+        response = await client.delete(f"/places/{place.id}", headers=moderator.headers)
+        assert response.status_code == 204
+    # Точки заменили контурами, а рядом с дворцом появился одноимённый музей.
+    web.elements = [
+        *drawn(11, "way"),
+        osm(13, "Дворец Дадиани", LAT, LON, tourism="museum", wikidata="Q2"),
+    ]
+    for _ in range(2):
+        await refresh(client, web, area, ask)
+        shown = (await client.get("/places")).json()["items"]
+        assert [(p["name"], p["category"]) for p in shown] == [("Дворец Дадиани", "museum")]
+
+
 async def test_area_stays_available_while_it_is_refreshed(client, web, ask):
     web.load_sample()
     area = await ask()

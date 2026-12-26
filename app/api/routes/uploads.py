@@ -5,9 +5,15 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.api.deps import CurrentUser, OptionalUser, SessionDep
+from app.api.deps import CurrentUser, OptionalUser, SessionDep, invalid_token
 from app.core.config import get_settings
-from app.services.storage import InvalidImageError, is_catalog_image, media_file, save_image
+from app.services.storage import (
+    ImageTooLargeError,
+    InvalidImageError,
+    is_catalog_image,
+    media_file,
+    save_image,
+)
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
 # Изображения отдаются по тому же адресу, что записан в заметках и местах: /media/...
@@ -32,6 +38,8 @@ async def upload_image(file: UploadFile, user: CurrentUser) -> UploadOut:
     try:
         # Декодирование и сжатие нагружают процессор, поэтому вынесены из цикла событий.
         url = await run_in_threadpool(save_image, data, user.id)
+    except ImageTooLargeError as exc:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from None
     except InvalidImageError as exc:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from None
     return UploadOut(url=url)
@@ -48,9 +56,5 @@ async def get_media(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Image not found")
     url = f"{get_settings().media_url_prefix}/{owner_id}/{filename}"
     if user is None and not await is_catalog_image(session, url):
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise invalid_token()
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": MEDIA_CACHE})

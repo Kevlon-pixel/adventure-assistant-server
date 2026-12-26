@@ -85,6 +85,60 @@ async def test_moderator_edits_survive_the_import(client, make_account):
     assert (report.removed, report.hidden, report.total) == (0, 0, 3)
 
 
+async def test_place_removed_by_moderator_does_not_return(client, make_account):
+    records = [record(1, "Музей янтаря"), from_wikidata("Q100", "Кёнигсбергский собор")]
+    await run(records)
+    places = await places_by_name()
+    moderator = await make_account(role="moderator")
+    # Правленое место перед удалением — тоже из файла.
+    edited = f"/places/{places['Музей янтаря'].id}"
+    await client.patch(edited, json={"city": None}, headers=moderator.headers)
+    for place in places.values():
+        response = await client.delete(f"/places/{place.id}", headers=moderator.headers)
+        assert response.status_code == 204
+
+    report = await run(records)
+    assert (report.added, report.updated, report.kept) == (0, 0, 2)
+    assert (await client.get("/places")).json()["total"] == 0
+
+
+async def test_removed_place_is_recognised_under_another_identifier(client, make_account):
+    away = {"lat": 54.72}
+    await run([record(1, "Музей янтаря", wikidata_id="Q1"), record(2, "Дом Канта", **away)])
+    moderator = await make_account(role="moderator")
+    for place in (await places_by_name()).values():
+        response = await client.delete(f"/places/{place.id}", headers=moderator.headers)
+        assert response.status_code == 204
+
+    # Точки заменили контурами, у первого уточнили и название.
+    redrawn = [
+        record(11, "Музей янтаря в башне", osm_type="way", wikidata_id="Q1", lat=54.7005),
+        record(12, "Дом Канта", osm_type="way", lat=54.7205),
+    ]
+    for _ in range(2):
+        report = await run(redrawn)
+        assert (report.added, report.kept, report.total) == (0, 2, 2)
+    # Другое место с тем же названием рядом — в том числе под прежним номером убранного.
+    neighbours = [
+        record(13, "Музей янтаря", wikidata_id="Q2"),
+        record(1, "Музей янтаря", wikidata_id="Q3", lat=54.7003),
+    ]
+    report = await run(redrawn + neighbours)
+    assert (report.added, report.kept) == (2, 2)
+    assert {p["name"] for p in (await client.get("/places")).json()["items"]} == {"Музей янтаря"}
+    report = await run(redrawn + neighbours)
+    assert (report.added, report.updated, report.kept, report.total) == (0, 2, 2, 4)
+
+
+async def test_moderated_place_is_not_duplicated_under_another_identifier(client, make_account):
+    await run([record(1, "Музей янтаря", wikidata_id="Q1")])
+    [place] = (await places_by_name()).values()
+    moderator = await make_account(role="moderator")
+    await client.patch(f"/places/{place.id}", json={"name": "Музей в башне"}, headers=moderator.headers)
+    report = await run([record(11, "Музей янтаря", osm_type="way", wikidata_id="Q1")])
+    assert (report.added, report.kept, report.total) == (0, 1, 1)
+
+
 async def test_place_used_in_a_trip_is_hidden_not_removed(make_account):
     await run([record(1, "Музей янтаря"), record(2, "Блошиный рынок")])
     places = await places_by_name()

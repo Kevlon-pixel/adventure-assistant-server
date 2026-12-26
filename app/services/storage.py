@@ -20,7 +20,19 @@ log = logging.getLogger("planner.storage")
 _FILENAME = re.compile(r"[0-9a-f]{32}\.jpg")
 
 
+# Предел для размера в пикселях: небольшой файл бывает картинкой в гигабайты памяти. Снимки
+# камер в 64 мегапикселя ещё проходят.
+MAX_IMAGE_PIXELS = 65_000_000
+# Остальные форматы расходуют на пиксель вдвое больше памяти, а камеры в них не снимают.
+MAX_OTHER_IMAGE_PIXELS = 25_000_000
+_CAMERA_FORMATS = ("JPEG", "MPO", "PNG")
+
+
 class InvalidImageError(ValueError):
+    pass
+
+
+class ImageTooLargeError(ValueError):
     pass
 
 
@@ -33,13 +45,24 @@ def save_image(data: bytes, owner_id: uuid.UUID) -> str:
     """
     settings = get_settings()
     try:
+        # Открытие читает только заголовок, память под пиксели выделяет load.
         image = Image.open(io.BytesIO(data))
+        limit = MAX_IMAGE_PIXELS if image.format in _CAMERA_FORMATS else MAX_OTHER_IMAGE_PIXELS
+        if image.width * image.height > limit:
+            raise ImageTooLargeError("Image is too large")
+        # JPEG раскрывается сразу уменьшенным, но не меньше итогового размера.
+        image.draft(None, (settings.image_max_side_px, settings.image_max_side_px))
         image.load()
+    except Image.DecompressionBombError as exc:
+        raise ImageTooLargeError("Image is too large") from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise InvalidImageError("File is not a supported image") from exc
 
     # Поворот из EXIF применяется к пикселям до того, как метаданные будут отброшены.
-    image = ImageOps.exif_transpose(image).convert("RGB")
+    # Обе операции по возможности обходятся без копии: большой снимок занимает сотни мегабайт.
+    ImageOps.exif_transpose(image, in_place=True)
+    if image.mode != "RGB":
+        image = image.convert("RGB")
     image.thumbnail((settings.image_max_side_px, settings.image_max_side_px))
 
     directory = settings.media_dir / str(owner_id)
@@ -67,11 +90,16 @@ async def is_catalog_image(session: AsyncSession, url: str) -> bool:
 
 async def referenced_media(session: AsyncSession) -> set[str]:
     """Ссылки на изображения, которые сейчас где-то используются: в заметках (кроме
-    удалённых), в местах каталога и на обложках поездок."""
+    удалённых), в местах каталога и на обложках поездок.
+
+    Фотографии заметок из удалённой поездки остаются: её может вернуть более поздняя правка с
+    другого устройства, а сколько оно пробудет без сети, неизвестно."""
     refs: set[str] = set()
     photos = func.jsonb_array_elements_text(TripNote.photos)
     refs.update(await session.scalars(select(photos).where(TripNote.deleted_at.is_(None))))
-    refs.update(await session.scalars(select(func.jsonb_array_elements_text(Place.images))))
+    # До проверки правок вместо списка мог сохраниться null.
+    images = select(func.jsonb_array_elements_text(Place.images))
+    refs.update(await session.scalars(images.where(func.jsonb_typeof(Place.images) == "array")))
     refs.update(await session.scalars(select(Place.image_url).where(Place.image_url.is_not(None))))
     refs.update(
         await session.scalars(

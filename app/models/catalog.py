@@ -1,7 +1,8 @@
 import uuid
+from datetime import datetime
 
 from geoalchemy2 import Geography
-from sqlalchemy import BigInteger, Boolean, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -45,6 +46,9 @@ class Place(TimestampMixin, Base):
     image_url: Mapped[str | None] = mapped_column(String(1000))
     images: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # Модератор убрал место: в каталоге его нет ни для кого. Запись остаётся ради поездок, где оно
+    # стоит, и чтобы импорт не добавил его заново.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Происхождение записи: 'osm' и 'wikidata' — импорт из открытых данных,
     # 'manual' — место добавил или правил модератор, и импорт его не трогает.
     source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual", nullable=False)

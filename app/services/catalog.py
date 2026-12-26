@@ -6,20 +6,25 @@
 
 import hashlib
 import json
+import math
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from geoalchemy2 import Geography, Geometry
-from sqlalchemy import cast, func, or_, select
+from geoalchemy2.shape import to_shape
+from sqlalchemy import ColumnElement, and_, any_, cast, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import cached_catalog, invalidate_catalog
 from app.core.errors import ConflictError, InvalidError, NotFoundError
 from app.models.catalog import Category, Place
+from app.models.trip import Trip, TripItem
 from app.models.user import User
 from app.schemas.catalog import (
+    MAX_SORT_ORDER,
     CategoryCreate,
     CategoryOut,
     CategoryUpdate,
@@ -30,6 +35,12 @@ from app.schemas.catalog import (
     PlaceUpdate,
 )
 from app.services.geo import geog_point
+
+# Категория убранных мест, чью категорию удалили.
+_FALLBACK_CATEGORY = "sight"
+
+# Рамка шире или выше этого, в градусах, сравнивается с координатами мест напрямую.
+_WIDE_BBOX_DEG = 10
 
 
 class PlaceSort(StrEnum):
@@ -78,7 +89,7 @@ async def create_category(session: AsyncSession, body: CategoryCreate) -> Catego
     data = body.model_dump()
     if data["sort_order"] is None:
         last = await session.scalar(select(func.max(Category.sort_order)))
-        data["sort_order"] = 0 if last is None else last + 1
+        data["sort_order"] = 0 if last is None else min(last + 1, MAX_SORT_ORDER)
     category = Category(**data)
     session.add(category)
     try:
@@ -102,12 +113,36 @@ async def update_category(session: AsyncSession, category_id: int, body: Categor
 async def delete_category(session: AsyncSession, category_id: int) -> None:
     category = await _category(session, category_id)
     in_use = await session.scalar(
-        select(func.count()).select_from(Place).where(Place.category_id == category_id)
+        select(exists().where(Place.category_id == category_id, Place.removed_at.is_(None)))
     )
     if in_use:
         raise ConflictError("Category still has places")
+    # Убранные места модератор не видит, и мешать ему они не должны: категорию им меняет сервер.
+    substitute = await session.scalar(
+        select(Category.id)
+        .where(Category.id != category_id)
+        .order_by((Category.slug == _FALLBACK_CATEGORY).desc(), Category.sort_order)
+        .limit(1)
+    )
+    if substitute is not None:
+        await session.execute(
+            update(Place)
+            .where(Place.category_id == category_id, Place.removed_at.is_not(None))
+            .values(category_id=substitute)
+        )
+    # Интерес к исчезнувшей категории сервер не принял бы вместе со всем списком пользователя.
+    await session.execute(
+        update(User)
+        .where(category.slug == any_(User.interests))
+        .values(interests=func.array_remove(User.interests, category.slug))
+        .execution_options(synchronize_session=False)
+    )
     await session.delete(category)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise ConflictError("Category still has places") from None
     await invalidate_catalog()
 
 
@@ -164,22 +199,52 @@ async def search_places(
     return await cached_catalog(search.cache_suffix(), load)
 
 
+def _in_bbox(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> ColumnElement[bool]:
+    """Место внутри рамки. Рамка с min_lon больше max_lon пересекает 180-й меридиан."""
+    width = max_lon - min_lon
+    narrow = abs(width) <= _WIDE_BBOX_DEG or -360 <= width <= _WIDE_BBOX_DEG - 360
+    finite = math.isfinite(width) and math.isfinite(max_lat - min_lat)
+    if not finite or (narrow and abs(max_lat - min_lat) <= _WIDE_BBOX_DEG):
+        envelope = cast(func.ST_MakeEnvelope(min_lon, min_lat, max_lon, max_lat, 4326), Geography)
+        return func.ST_Intersects(Place.location, envelope)
+    # Стороны многоугольника на сфере — кратчайшие дуги: у широкой рамки они уходят далеко от
+    # параллелей, при ширине больше 180° охватывают другую половину Земли, а между
+    # противоположными точками не определены вовсе.
+    point = cast(Place.location, Geometry)
+    lat, lon = func.ST_Y(point), func.ST_X(point)
+    in_height = lat.between(min(min_lat, max_lat), max(min_lat, max_lat))
+    if width >= 360:
+        return in_height
+    if abs(width) <= _WIDE_BBOX_DEG:
+        west, east = min(min_lon, max_lon), max(min_lon, max_lon)
+    else:
+        west, east = min_lon, max_lon + 360 * max(math.ceil(-width / 360), 0)
+    # Долгота рамки может выходить за ±180: карту прокрутили через 180-й меридиан.
+    shift = 360 * math.floor((west + 180) / 360)
+    turns = (shift - 360, shift, shift + 360)
+    return and_(in_height, or_(*(lon.between(west - turn, east - turn) for turn in turns)))
+
+
 async def _query_places(session: AsyncSession, search: PlaceSearch, published_only: bool) -> PlacePage:
-    conditions = []
+    conditions = [Place.removed_at.is_(None)]
     if published_only:
         conditions.append(Place.is_published.is_(True))
     if search.q:
-        pattern = f"%{search.q.strip()}%"
-        conditions.append(or_(Place.name.ilike(pattern), Place.description.ilike(pattern)))
+        text = search.q.strip()
+        conditions.append(
+            or_(
+                Place.name.icontains(text, autoescape=True),
+                Place.description.icontains(text, autoescape=True),
+            )
+        )
     if search.categories:
         conditions.append(
             Place.category_id.in_(select(Category.id).where(Category.slug.in_(search.categories)))
         )
     if search.city:
-        conditions.append(Place.city.ilike(search.city.strip()))
+        conditions.append(func.lower(Place.city) == func.lower(search.city.strip()))
     if search.bbox is not None:
-        envelope = cast(func.ST_MakeEnvelope(*search.bbox, 4326), Geography)
-        conditions.append(func.ST_Intersects(Place.location, envelope))
+        conditions.append(_in_bbox(*search.bbox))
 
     distance = None
     if search.has_point:
@@ -197,7 +262,7 @@ async def _query_places(session: AsyncSession, search: PlaceSearch, published_on
     elif search.sort is PlaceSort.name:
         query = query.order_by(Place.name, Place.id)
     else:
-        query = query.order_by(Place.popularity.desc(), Place.id)
+        query = query.order_by(Place.popularity.desc(), Place.name, Place.id)
     rows = (await session.execute(query.limit(search.limit).offset(search.offset))).all()
 
     items = [PlaceOut.from_model(row[0], row[1] if distance is not None else None) for row in rows]
@@ -249,14 +314,55 @@ async def update_place(session: AsyncSession, place_id: uuid.UUID, body: PlaceUp
 
 
 async def delete_place(session: AsyncSession, place_id: uuid.UUID) -> None:
-    await session.delete(await _place(session, place_id))
+    """Убирает место из каталога. Запись остаётся скрытой, если место стоит в чьей-то поездке либо
+    пришло из открытых источников: иначе его вернула бы следующая загрузка."""
+    # Пункт поездки, который прямо сейчас добавляют с этим местом, дождётся решения.
+    place = await session.scalar(select(Place).where(Place.id == place_id).with_for_update(of=Place))
+    if place is None or place.removed_at is not None:
+        raise NotFoundError("Place not found")
+    in_trip = await session.scalar(
+        select(
+            exists().where(
+                TripItem.place_id == place_id,
+                TripItem.deleted_at.is_(None),
+                Trip.id == TripItem.trip_id,
+                Trip.deleted_at.is_(None),
+            )
+        )
+    )
+    if in_trip or place.osm_id is not None or place.wikidata_id is not None:
+        place.is_published = False
+        place.removed_at = datetime.now(UTC)
+        # Местом распоряжается модератор — импорт его больше не публикует.
+        place.source = "manual"
+    else:
+        await _detach_from_trips(session, place)
+        await session.delete(place)
     await session.commit()
     await invalidate_catalog()
 
 
+async def _detach_from_trips(session: AsyncSession, place: Place) -> None:
+    """Удалённую поездку может вернуть более поздняя правка: вместо ссылки на место в её пунктах
+    остаются его название и координаты. Номер изменения не растёт — устройствам это не новость."""
+    point = to_shape(place.location)
+    await session.execute(
+        update(TripItem)
+        .where(TripItem.place_id == place.id)
+        .values(
+            place_id=None,
+            custom_title=place.name,
+            custom_lat=point.y,
+            custom_lon=point.x,
+            server_seq=TripItem.server_seq,
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def _place(session: AsyncSession, place_id: uuid.UUID) -> Place:
     place = await session.get(Place, place_id)
-    if place is None:
+    if place is None or place.removed_at is not None:
         raise NotFoundError("Place not found")
     return place
 

@@ -175,7 +175,12 @@ async def _match(
             place = by_wikidata.get(record["wikidata_id"])
         else:
             place = by_osm.get((record["osm_type"], record["osm_id"]))
-            if place is not None and is_ours(place) and is_replaced(_known(place), record):
+            if place is not None and (
+                is_replaced(_known(place), record)
+                if is_ours(place)
+                # Убранное место не заслоняет другое, которому достался его идентификатор.
+                else place.removed_at is not None and different_items(_known(place), record)
+            ):
                 replaced.append((match, record, place))
                 continue
         if place is not None:
@@ -187,6 +192,8 @@ async def _match(
         place.osm_type = place.osm_id = None
     await session.flush()
     candidates = list({p.id: p for p in (*twins, *(place for _, _, place in replaced))}.values())
+    # Модератор мог убрать лишнюю карточку, оставив вторую: сначала узнаётся оставшаяся.
+    candidates.sort(key=lambda p: p.removed_at is not None)
 
     # Сначала все совпадения по Wikidata: иначе место досталось бы одноимённому соседу.
     twin_by_wikidata = {
