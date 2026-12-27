@@ -72,6 +72,9 @@ OUTSTANDING_GAP = 2
 # Сколько метров от более известного места до его части: до чего угодно и до экспоната музея.
 SAME_PLACE_M = 70
 EXHIBIT_M = 200
+# Место с нечитаемым названием ставится, только пока занято меньше этой доли дня: полупустой день хуже,
+# а ради последних минут оно не нужно.
+TRIP_SPARSE_DAY_SHARE = 0.5
 # Время начала каждого пункта округляется вверх до этого шага, минуты.
 TIME_STEP_MIN = 5
 
@@ -84,6 +87,8 @@ class Candidate:
     category: str
     popularity: float
     visit_min: int
+    # Название записано латиницей или кириллицей. Остальные места предлагаются, когда таких не хватило.
+    readable: bool = True
 
 
 @dataclass(frozen=True)
@@ -111,13 +116,16 @@ class CityStay:
     """Город поездки: сколько дней в нём, откуда начинается день и какие места рядом."""
 
     center: tuple[float, float]
-    start: tuple[float, float]
+    # None — день начинается с первого места и заканчивается последним.
+    start: tuple[float, float] | None
     days: int
     candidates: list[Candidate]
 
 
 # День поездки, пока он собирается, — места в порядке обхода.
 Tour = list[Candidate]
+# Дорога между соседними точками дня: метры и секунды.
+Leg = tuple[float, float]
 
 
 def interest_score(candidate: Candidate, interests: set[str]) -> float:
@@ -137,7 +145,7 @@ def _tour_minutes(start: tuple[float, float], order: list[Candidate], profile: P
 
 
 def two_opt(
-    start: tuple[float, float],
+    start: tuple[float, float] | None,
     order: list[Candidate],
     profile: Profile,
     minutes: Callable[[list[Candidate]], float] | None = None,
@@ -200,14 +208,24 @@ def _pick_day(
     return picked
 
 
-def _schedule(start: tuple[float, float], order: list[Candidate], profile: Profile) -> DayPlan:
+def day_points(start: tuple[float, float] | None, order: list[Candidate]) -> list[tuple[float, float]]:
+    """Точки дня по порядку. Со стартом день начинается и заканчивается в нём."""
+    ends = [start] if start and order else []
+    return [*ends, *[(c.lat, c.lon) for c in order], *ends]
+
+
+def estimated_legs(points: list[tuple[float, float]], profile: Profile) -> list[Leg]:
+    return [estimate_travel(*a, *b, profile) for a, b in pairwise(points)]
+
+
+def schedule(start: tuple[float, float] | None, order: list[Candidate], legs: list[Leg]) -> DayPlan:
+    """Расписание дня по дороге между соседними точками `day_points`."""
+    roads = iter(legs)
     stops: list[Stop] = []
     clock = 0.0
     distance_total = 0.0
-    position = start
     for candidate in order:
-        point = (candidate.lat, candidate.lon)
-        distance_m, duration_s = estimate_travel(*position, *point, profile)
+        distance_m, duration_s = next(roads) if start or stops else (0.0, 0.0)
         clock += duration_s / 60
         arrive = ceil(clock / TIME_STEP_MIN) * TIME_STEP_MIN
         stops.append(
@@ -220,10 +238,9 @@ def _schedule(start: tuple[float, float], order: list[Candidate], profile: Profi
         )
         clock = arrive + candidate.visit_min
         distance_total += distance_m
-        position = point
     back_m = back_s = 0.0
-    if order:
-        back_m, back_s = estimate_travel(*position, *start, profile)
+    if order and start:
+        back_m, back_s = next(roads)
         distance_total += back_m
         clock += back_s / 60
     return DayPlan(
@@ -233,6 +250,10 @@ def _schedule(start: tuple[float, float], order: list[Candidate], profile: Profi
         return_distance_m=round(back_m, 1),
         return_duration_s=round(back_s, 1),
     )
+
+
+def _schedule(start: tuple[float, float] | None, order: list[Candidate], profile: Profile) -> DayPlan:
+    return schedule(start, order, estimated_legs(day_points(start, order), profile))
 
 
 def build_plan(
@@ -259,7 +280,7 @@ def build_plan(
 
 
 def without_places(
-    day: DayPlan, gone: set[uuid.UUID], start: tuple[float, float], profile: Profile
+    day: DayPlan, gone: set[uuid.UUID], start: tuple[float, float] | None, profile: Profile
 ) -> DayPlan:
     """День без этих мест: порядок остальных прежний, время и дорога посчитаны заново."""
     if not any(stop.candidate.id in gone for stop in day.stops):
@@ -267,19 +288,46 @@ def without_places(
     return _schedule(start, [s.candidate for s in day.stops if s.candidate.id not in gone], profile)
 
 
+def least_needed(
+    trip: list[list[DayPlan]],
+    city: int,
+    day: int,
+    stays: list[CityStay],
+    interests: Collection[str],
+    requested: Collection[uuid.UUID],
+) -> Candidate:
+    """От какого места отказаться, когда день не помещается в отведённое время: от последнего из
+    необязательных. Главные места города, единственное место на интерес и тем более выбранное
+    пользователем уступают, только когда других в этом дне не осталось."""
+    by_popularity = sorted(stays[city].candidates, key=lambda c: c.popularity, reverse=True)
+    main = {c.id for c in by_popularity[: stays[city].days]}
+    categories = Counter(stop.candidate.category for plan in trip[city] for stop in plan.stops)
+
+    def need(place: Candidate) -> int:
+        if place.id in requested:
+            return 3
+        if place.category in interests and categories[place.category] == 1:
+            return 2
+        return 1 if place.id in main else 0
+
+    # Из одинаково нужных `min` берёт первое, поэтому порядок обратный.
+    return min((stop.candidate for stop in reversed(trip[city][day].stops)), key=need)
+
+
 def find_outstanding(stays: list[CityStay], planned: set[uuid.UUID]) -> list[list[Candidate]]:
     """Выдающиеся места каждого города, которых нет в плане, от самых известных. Место, общее для
-    нескольких городов, достаётся ближайшему."""
+    нескольких городов, достаётся ближайшему. Нечитаемое название предлагается, когда других нет."""
     owners: dict[uuid.UUID, tuple[float, int]] = {}
     cities = [_outstanding(stay.candidates) for stay in stays]
     for index, (stay, places) in enumerate(zip(stays, cities, strict=True)):
         for c in places:
             mine = (_distance(stay.center, c), index)
             owners[c.id] = min(owners.get(c.id, mine), mine)
-    return [
+    free = [
         [c for c in places if c.id not in planned and owners[c.id][1] == index]
         for index, places in enumerate(cities)
     ]
+    return [[c for c in places if c.readable] or places for places in free]
 
 
 def _outstanding(candidates: list[Candidate]) -> list[Candidate]:
@@ -386,7 +434,9 @@ class _TripBuilder:
         city = _City(stay)
         scores = {c.id: interest_score(c, interests) for c in stay.candidates}
         city.places = sorted(
-            (c for c in stay.candidates if self._fits(city, [c])), key=lambda c: scores[c.id], reverse=True
+            (c for c in stay.candidates if self._fits(city, [c])),
+            key=lambda c: (c.readable, scores[c.id]),
+            reverse=True,
         )
         half, least = city.days * TRIP_HALF_VALUE_PER_DAY, TRIP_LEAST_RANK_SHARE
         top = scores[city.places[0].id] if city.places else 1.0
@@ -396,7 +446,10 @@ class _TripBuilder:
         }
         for interest in self.interests:
             if same := [c for c in city.places if c.category == interest]:
-                quickest = sorted(same, key=lambda c: self._minutes(city, [c]))
+                quickest = sorted(
+                    same,
+                    key=lambda c: (not c.readable, self._minutes(city, [c]) + self._opening(city, c)),
+                )
                 choices = same[:TRIP_INTEREST_CHOICES] + quickest[:TRIP_INTEREST_CHOICES]
                 # Словарь убирает повторы и сохраняет порядок.
                 city.choices[interest] = _Pool(list(dict.fromkeys(choices)), self.profile)
@@ -409,15 +462,18 @@ class _TripBuilder:
         home = self._home_distances()
         for city, tours in zip(self.cities, trip, strict=True):
             self._place_main(city, tours, home)
-        for own_only in (True, False):
+        # Места с нечитаемым названием идут последними и только в полупустые дни.
+        for own_only, readable in ((True, True), (False, True), (False, False)):
             for city, tours in zip(self.cities, trip, strict=True):
                 free = [
                     c
                     for c in city.places
-                    if c.id not in self.taken and (not own_only or self._is_own(city, c, home))
+                    if c.id not in self.taken
+                    and c.readable == readable
+                    and (not own_only or self._is_own(city, c, home))
                 ]
                 pool = _Pool(free[: max(city.days * TRIP_POOL_PER_DAY, TRIP_POOL_MIN)], self.profile)
-                self._fill(city, tours, pool)
+                self._fill(city, tours, pool, sparse_only=not readable)
                 if own_only:
                     self._improve(city, tours, pool)
         return [
@@ -623,16 +679,13 @@ class _TripBuilder:
         for interest in order:
             pool = city.choices[interest]
             found = [
-                (
-                    value(city, pool.places[i], extra_min, self._over(city, tours[day], extra_min)),
-                    day,
-                    pool.places[i],
-                )
+                (value(city, pool.places[i], extra_min, max(extra_min - spare_min, 0)), day, pool.places[i])
                 # Пустые дни одинаковы, достаточно первого.
                 for day in range(min(city.days, sum(map(bool, tours)) + 1))
+                for spare_min in [self._spare(city, tours[day])]
                 for i, extra_min in self._detours(city, tours[day], pool, blocked)
             ]
-            found.sort(key=lambda option: option[0], reverse=True)
+            found.sort(key=lambda option: (option[2].readable, option[0]), reverse=True)
             for _, day, place in found:
                 if extended := self._extend(city, tours[day], place):
                     tours[day] = extended
@@ -649,9 +702,23 @@ class _TripBuilder:
 
     # Остальные места.
 
-    def _fill(self, city: _City, tours: list[Tour], pool: _Pool, days: list[int] | None = None) -> None:
-        """Дополняет дни лучшими из свободных мест, пока хватает времени."""
-        options = {day: self._ranked(city, tours[day], pool) for day in days or range(city.days)}
+    def _fill(
+        self,
+        city: _City,
+        tours: list[Tour],
+        pool: _Pool,
+        days: list[int] | None = None,
+        sparse_only: bool = False,
+    ) -> None:
+        """Дополняет дни лучшими из свободных мест, пока хватает времени, а с `sparse_only` — пока
+        день полупуст."""
+
+        def ranked_for(tour: Tour) -> list[tuple[float, int]]:
+            if sparse_only and self._minutes(city, tour) >= self.budget_min * TRIP_SPARSE_DAY_SHARE:
+                return []
+            return self._ranked(city, tour, pool)
+
+        options = {day: ranked_for(tours[day]) for day in days or range(city.days)}
         while True:
             best: tuple[float, int, Tour] | None = None
             for day, ranked in options.items():
@@ -667,16 +734,17 @@ class _TripBuilder:
             _, day, extended = best
             self.taken |= {c.id for c in extended}
             tours[day] = extended
-            options[day] = self._ranked(city, extended, pool)
+            options[day] = ranked_for(extended)
 
     def _ranked(self, city: _City, tour: Tour, pool: _Pool) -> list[tuple[float, int]]:
         """Места, которые можно добавить в день, от худшего к лучшему: (ценность за время, номер)."""
         repeats = Counter(c.category for c in tour)
+        spare_min = self._spare(city, tour)
         ranked = []
         for i, extra_min in self._detours(city, tour, pool, self.taken):
             place = pool.places[i]
             decay = SAME_CATEGORY_DECAY ** (2 * repeats[place.category])
-            over_min = self._over(city, tour, extra_min)
+            over_min = max(extra_min - spare_min, 0)
             # Первое место дня берётся и далеко, но в общих пределах: иначе день у отеля на отшибе
             # остался бы пустым.
             if tour and city.values[place.id] * decay <= over_min / TRIP_EXTRA_TRAVEL_MIN:
@@ -759,14 +827,14 @@ class _TripBuilder:
         for value, category in sorted(((city.values[c.id], c.category) for c in tour), reverse=True):
             total += value * SAME_CATEGORY_DECAY ** (2 * repeats[category])
             repeats[category] += 1
-        return total - max(self._travel(city, tour) - self.comfort_min, 0) / TRIP_EXTRA_TRAVEL_MIN
+        return total - max(self._effort(city, tour) - self.comfort_min, 0) / TRIP_EXTRA_TRAVEL_MIN
 
     def _worth_the_time(self, city: _City, place: Candidate, extra_min: float, over_min: float) -> float:
         return city.values[place.id] / (extra_min + 2 * over_min + place.visit_min + 5)
 
-    def _over(self, city: _City, tour: Tour, extra_min: float) -> float:
-        """Сколько из этих добавочных минут дороги окажется сверх того, что для дня не жалко."""
-        return max(extra_min - max(self.comfort_min - self._travel(city, tour), 0), 0)
+    def _spare(self, city: _City, tour: Tour) -> float:
+        """Сколько ещё минут дороги для этого дня не жалко. Всё сверх них обесценивает места."""
+        return max(self.comfort_min - self._effort(city, tour), 0)
 
     # День: дорога и время.
 
@@ -779,10 +847,16 @@ class _TripBuilder:
         left_min = self.budget_min - travel_min - sum(c.visit_min for c in tour)
         left_travel_min = self.max_travel_min - travel_min
         fitting = [i for i, c in enumerate(pool.places) if c.visit_min <= left_min and c.id not in excluded]
+        if not points:
+            # Дороги до первого места нет, но начинать лучше ближе к центру: см. `_opening`.
+            from_center = pool.minutes_from(city.center)
+            return [(i, 2 * from_center[i]) for i in fitting]
         by_leg = []
         for a, b in pairwise(points):
             leg, from_a, from_b = self._leg(a, b), pool.minutes_from(a), pool.minutes_from(b)
             by_leg.append([from_a[i] + from_b[i] - leg for i in fitting])
+        if city.start is None:
+            by_leg += [[pool.minutes_from(end)[i] for i in fitting] for end in (points[0], points[-1])]
         shortest = map(min, *by_leg) if len(by_leg) > 1 else by_leg[0]
         return [
             (i, max(extra_min, 0.0))
@@ -793,11 +867,26 @@ class _TripBuilder:
     def _insertion(self, city: _City, tour: Tour, place: Candidate) -> tuple[float, Tour]:
         """Самая короткая вставка места в день: (на сколько минут дольше дорога, новый порядок)."""
         points, point = _points(city, tour), (place.lat, place.lon)
-        extra_min, position = min(
+        if not points:
+            return self._opening(city, place), [place]
+        options = [
             (self._leg(a, point) + self._leg(point, b) - self._leg(a, b), i)
-            for i, (a, b) in enumerate(pairwise(points))
-        )
+            for i, (a, b) in enumerate(pairwise(points), start=0 if city.start else 1)
+        ]
+        if city.start is None:
+            options += [(self._leg(point, points[0]), 0), (self._leg(points[-1], point), len(tour))]
+        extra_min, position = min(options)
         return extra_min, [*tour[:position], place, *tour[position:]]
+
+    def _opening(self, city: _City, place: Candidate) -> float:
+        """Во что обходится начать день с этого места, когда старта нет, — дорога от центра и обратно.
+        В расписание она не входит, но без неё дни разъезжались бы по краям города, а соседние
+        знаменитости попадали бы в разные дни."""
+        return 0.0 if city.start else 2 * self._leg(city.center, (place.lat, place.lon))
+
+    def _effort(self, city: _City, tour: Tour) -> float:
+        """Дорога дня, когда решается, не далеко ли он уходит: вместе с `_opening` ближайшего места."""
+        return self._travel(city, tour) + min((self._opening(city, c) for c in tour), default=0.0)
 
     def _extend(self, city: _City, tour: Tour, place: Candidate) -> Tour | None:
         """День с добавленным местом либо None, если оно не помещается. Округление времени прихода
@@ -820,10 +909,13 @@ class _TripBuilder:
     def _minutes(self, city: _City, tour: Tour) -> int:
         """Длительность дня — та же, что в `_schedule`, но без сборки расписания."""
         clock = 0.0
-        points = _points(city, tour)
-        for a, b, place in zip(points, points[1:], tour, strict=False):
-            clock = ceil((clock + self._leg(a, b)) / TIME_STEP_MIN) * TIME_STEP_MIN + place.visit_min
-        return ceil(clock + self._leg(points[-2], points[-1]))
+        position = city.start
+        for place in tour:
+            point = (place.lat, place.lon)
+            travel_min = self._leg(position, point) if position else 0.0
+            clock = ceil((clock + travel_min) / TIME_STEP_MIN) * TIME_STEP_MIN + place.visit_min
+            position = point
+        return ceil(clock + (self._leg(position, city.start) if position and city.start else 0.0))
 
     def _fits(self, city: _City, tour: Tour) -> bool:
         return (
@@ -832,7 +924,8 @@ class _TripBuilder:
 
 
 def _points(city: _City, tour: Tour) -> list[Point]:
-    return [city.start, *[(c.lat, c.lon) for c in tour], city.start]
+    ends = [city.start] if city.start else []
+    return [*ends, *[(c.lat, c.lon) for c in tour], *ends]
 
 
 def _ids(tours: list[Tour]) -> set[uuid.UUID]:

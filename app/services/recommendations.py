@@ -4,23 +4,27 @@
 """
 
 import asyncio
+import logging
+import time as clock
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from itertools import pairwise
 
 from geoalchemy2 import Geometry
 from sqlalchemy import and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_sessionmaker
 from app.core.errors import ConflictError, NotFoundError, OverloadedError
 from app.core.types import Profile
 from app.models.area import Area, Hotel
 from app.models.catalog import Category, Place
 from app.models.user import User
-from app.schemas.catalog import PlaceOut
-from app.schemas.routing import PlanDay, PlanOut, PlanRequest, PlanStop, RouteLeg
+from app.schemas.catalog import GeoPoint, PlaceOut, visit_minutes, visit_minutes_sql
+from app.schemas.routing import PlanDay, PlanOut, PlanRequest, PlanStop, RouteLeg, RouteOut
 from app.schemas.trip_plan import (
     Highlight,
     TripPlanDay,
@@ -29,7 +33,9 @@ from app.schemas.trip_plan import (
     TripPlanRequest,
     UncoveredInterests,
 )
-from app.services.geo import DETOUR_FACTOR, SPEED_KMH, geog_point
+from app.services import routing
+from app.services.catalog_rules import DUPLICATE_DISTANCE_M, _is_readable, normalize_name
+from app.services.geo import DETOUR_FACTOR, SPEED_KMH, estimate_travel, geog_point, haversine_m
 from app.services.recommender import (
     DAY_BUDGET_MIN,
     TRIP_MAX_KM,
@@ -38,10 +44,16 @@ from app.services.recommender import (
     DayPlan,
     build_plan,
     build_trip,
+    day_points,
+    estimated_legs,
     find_outstanding,
     interest_score,
+    least_needed,
+    schedule,
     without_places,
 )
+
+log = logging.getLogger("planner.recommendations")
 
 # Радиус поиска мест по умолчанию: пешком — в пределах города, на машине — по области.
 DEFAULT_RADIUS_KM = {Profile.foot: 6.0, Profile.car: 90.0}
@@ -59,10 +71,16 @@ MAX_HIGHLIGHTS = 3
 MAX_TRIP_PLANS = 1
 # На сколько дней вместе могут быть поездки, ждущие очереди. Счёт по дням, а не по запросам: длинная
 # поездка подбирается в десятки раз дольше короткой, и обычных запросов поместится много.
-MAX_WAITING_TRIP_DAYS = 100
+MAX_WAITING_TRIP_DAYS = 240
 # Сколько ждать очереди и через сколько предлагать повторить запрос, если она не подошла.
 TRIP_PLAN_WAIT_S = 5
 TRIP_PLAN_RETRY_S = 5
+
+# Сколько маршрутов процесс строит на своём OSRM одновременно. Внешний сервер разрешает только один.
+MAX_OWN_ROADS = 4
+# Через сколько секунд от начала запроса перестать ждать дорогу: остальные дни остаются с оценкой по
+# прямой. Приложение ждёт ответа 30 секунд.
+TRIP_ROADS_DEADLINE_S = 20
 
 
 class AreasNotReadyError(ConflictError):
@@ -90,7 +108,7 @@ class NearbyPlace:
             lon=self.lon,
             category=self.place.category.slug,
             popularity=self.place.popularity,
-            visit_min=self.place.visit_duration_min or self.place.category.default_visit_min,
+            visit_min=visit_minutes(self.place),
         )
 
 
@@ -159,6 +177,7 @@ def _plan_stops(day: DayPlan, places: dict[uuid.UUID, Place], day_start: time) -
     ]
 
 
+_own_roads = asyncio.Semaphore(MAX_OWN_ROADS)
 _trip_plans = asyncio.Semaphore(MAX_TRIP_PLANS)
 _waiting_trip_days = 0
 
@@ -184,7 +203,9 @@ async def _trip_plan_slot(days: int) -> AsyncIterator[None]:
 
 
 async def recommend_trip(session: AsyncSession, user: User | None, request: TripPlanRequest) -> TripPlanOut:
-    """План поездки по городам: каждый день начинается от точки старта города и возвращается к ней."""
+    """План поездки по городам: каждый день начинается от точки старта города и возвращается к ней,
+    а если старт не задан — начинается с первого места и заканчивается последним."""
+    deadline = clock.monotonic() + TRIP_ROADS_DEADLINE_S
     saved = user.interests if user is not None else []
     await _check_areas(session, [d.area_id for d in request.destinations if d.area_id is not None])
     # Словарь убирает повторы и сохраняет порядок, в котором интересы прислало приложение.
@@ -218,11 +239,17 @@ async def recommend_trip(session: AsyncSession, user: User | None, request: Trip
         [without_places(day, gone, stay.start, request.profile) for day in plan]
         for stay, plan in zip(stays, trip, strict=True)
     ]
+    # Дорогу строит другой сервер: соединение с базой на это время возвращено.
+    await session.close()
+    trip, estimated = await _with_roads(trip, stays, interests, request, deadline)
+    planned = {stop.candidate.id for plan in trip for day in plan for stop in day.stops}
+    # Известное место, от которого день пришлось избавить, снова предлагается отдельно.
+    outstanding = find_outstanding(stays, planned)
 
     days: list[TripPlanDay] = []
     uncovered: list[UncoveredInterests] = []
     for destination_index, plan in enumerate(trip):
-        for day in plan:
+        for index, day in enumerate(plan):
             back = RouteLeg(distance_m=day.return_distance_m, duration_s=day.return_duration_s)
             days.append(
                 TripPlanDay(
@@ -231,8 +258,8 @@ async def recommend_trip(session: AsyncSession, user: User | None, request: Trip
                     stops=_plan_stops(day, places, request.day_start),
                     distance_m=day.distance_m,
                     duration_min=day.duration_min,
-                    return_leg=back if day.stops else None,
-                    approximate=True,
+                    return_leg=back if day.stops and stays[destination_index].start else None,
+                    approximate=not day.stops or (destination_index, index) in estimated,
                 )
             )
         covered = {stop.candidate.category for day in plan for stop in day.stops}
@@ -249,11 +276,96 @@ async def recommend_trip(session: AsyncSession, user: User | None, request: Trip
         ],
         # Словарь убирает повторы и сохраняет порядок.
         unplaced_place_ids=[
-            place_id
-            for place_id in dict.fromkeys(request.include_place_ids)
-            if place_id not in chosen or place_id in gone
+            place_id for place_id in dict.fromkeys(request.include_place_ids) if place_id not in planned
         ],
     )
+
+
+async def _with_roads(
+    trip: list[list[DayPlan]],
+    stays: list[CityStay],
+    interests: list[str],
+    request: TripPlanRequest,
+    deadline: float,
+) -> tuple[list[list[DayPlan]], set[tuple[int, int]]]:
+    """Расписание дней по тем же маршрутам, что приложение покажет на экране поездки, и номера дней
+    (город, день), для которых маршрута нет: их время оценено по прямой.
+
+    Места и их порядок прежние. Если по дорогам день не помещается в отведённое время, он лишается
+    наименее нужных мест, а дорога в обход них запрашивается заново. Сначала маршрут получает каждый
+    день, и только потом — исправленные: времени может не хватить на всех."""
+    trip = [list(plan) for plan in trip]
+    budget_min = DAY_BUDGET_MIN[request.pace]
+
+    def points_of(city: int, day: int) -> list[tuple[float, float]]:
+        return day_points(stays[city].start, [stop.candidate for stop in trip[city][day].stops])
+
+    waiting = [(c, d) for c, plan in enumerate(trip) for d in range(len(plan)) if len(points_of(c, d)) > 1]
+    estimated = set(waiting)
+    while waiting:
+        routes = await _build_roads([points_of(*key) for key in waiting], request.profile, deadline)
+        shortened = []
+        for key, route in zip(waiting, routes, strict=True):
+            if route is None or route.approximate:
+                continue
+            city, day = key
+            start, points = stays[city].start, points_of(city, day)
+            order = [stop.candidate for stop in trip[city][day].stops]
+            legs = _legs(route, points)
+            roads = dict(zip(pairwise(points), legs, strict=True))
+            trip[city][day] = schedule(start, order, legs)
+            while trip[city][day].duration_min > budget_min:
+                order.remove(least_needed(trip, city, day, stays, interests, request.include_place_ids))
+                points = day_points(start, order)
+                # Дорога в обход убранного места пока оценена, остальная известна.
+                guess = estimated_legs(points, request.profile)
+                legs = [roads.get(pair, leg) for pair, leg in zip(pairwise(points), guess, strict=True)]
+                trip[city][day] = schedule(start, order, legs)
+            # Пешеходу всё равно, откуда он пришёл: без последнего места остальная дорога та же. Машина
+            # могла подъезжать к нему иначе, и её маршрут строится заново.
+            on_foot = request.profile is Profile.foot and all(pair in roads for pair in pairwise(points))
+            if len(points) < 2 or len(points) == len(route.legs) + 1 or on_foot:
+                estimated.discard(key)
+            else:
+                shortened.append(key)
+        waiting = shortened
+    return trip, estimated
+
+
+def _legs(route: RouteOut, points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Дорога по отрезкам маршрута. Два соседних места OSRM может притянуть к одной точке дороги, но
+    мгновенно из одного в другое не попасть: такой отрезок оценивается по прямой."""
+    return [
+        (leg.distance_m, leg.duration_s) if leg.duration_s > 0 else estimate_travel(*a, *b, route.profile)
+        for leg, (a, b) in zip(route.legs, pairwise(points), strict=True)
+    ]
+
+
+async def _build_roads(
+    days: list[list[tuple[float, float]]], profile: Profile, deadline: float
+) -> list[RouteOut | None]:
+    """Маршруты дней, те же, что отдаёт `POST /routes`. None — к сроку маршрут не построен."""
+    # Внешний сервер обслуживает по одному, и каждый запрос ждёт его не дольше нескольких секунд:
+    # пущенные разом, дни остались бы без дороги.
+    one_by_one = asyncio.Semaphore(1)
+
+    async def build(day: list[tuple[float, float]]) -> RouteOut:
+        points = [GeoPoint(lat=lat, lon=lon) for lat, lon in day]
+        turn = _own_roads if routing.served_by_own(profile, points) else one_by_one
+        async with turn, get_sessionmaker()() as session:
+            return await routing.build_route(session, profile, points)
+
+    tasks = [asyncio.create_task(build(day)) for day in days]
+    try:
+        await asyncio.wait(tasks, timeout=max(deadline - clock.monotonic(), 0))
+    finally:
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    for error in results:
+        if isinstance(error, Exception):
+            log.warning("no roads for a planned day: %r", error)
+    return [result if isinstance(result, RouteOut) else None for result in results]
 
 
 async def _check_areas(session: AsyncSession, area_ids: list[uuid.UUID]) -> None:
@@ -274,12 +386,13 @@ async def _city_stay(
     """Город поездки с местами для подбора: MAX_CANDIDATES самых известных, вдобавок места по
     интересам и выбранные пользователем. Они читаются без описаний: на поездку их тысячи, а в план
     попадут десятки."""
-    start = city.start or city
+    # Без старта дальность мест отсчитывается от точки города.
+    origin = city.start or city
     geometry = cast(Place.location, Geometry)
-    visit_min = func.coalesce(Place.visit_duration_min, Category.default_visit_min)
+    visit_min = visit_minutes_sql()
     # Места, до которых за день не добраться и не вернуться, отсеиваются сразу: иначе в большом
     # круге известные, но далёкие места вытеснили бы из кандидатов всё, что рядом со стартом.
-    distance_m = func.ST_Distance(Place.location, geog_point(start.lat, start.lon))
+    distance_m = func.ST_Distance(Place.location, geog_point(origin.lat, origin.lon))
     metres_per_min = SPEED_KMH[request.profile] * 1000 / 60 / DETOUR_FACTOR
     # Запас — на то, что PostGIS мерит по эллипсоиду, а подбор по сфере. Точно проверит он сам.
     travel_min = distance_m * 2 / metres_per_min * 0.99
@@ -307,7 +420,15 @@ async def _city_stay(
         .subquery()
     )
     query = (
-        select(Place.id, func.ST_Y(geometry), func.ST_X(geometry), Category.slug, Place.popularity, visit_min)
+        select(
+            Place.name,
+            Place.id,
+            func.ST_Y(geometry),
+            func.ST_X(geometry),
+            Category.slug,
+            Place.popularity,
+            visit_min,
+        )
         .join(near, near.c.id == Place.id)
         .join(Category, Category.id == Place.category_id)
         .where(
@@ -319,12 +440,28 @@ async def _city_stay(
         )
         .order_by(*by_popularity)
     )
+    found = [(name, Candidate(*row, _is_readable(name))) for name, *row in await session.execute(query)]
     return CityStay(
         center=(city.lat, city.lon),
-        start=(start.lat, start.lon),
+        start=(city.start.lat, city.start.lon) if city.start else None,
         days=city.days,
-        candidates=[Candidate(*row) for row in await session.execute(query)],
+        candidates=_without_namesakes(found, set(request.include_place_ids)),
     )
+
+
+def _without_namesakes(found: list[tuple[str, Candidate]], chosen: set[uuid.UUID]) -> list[Candidate]:
+    """Из мест с одним названием рядом друг с другом остаётся первое, самое известное: музей Лувр и
+    замок Лувр — разные записи каталога, но в плане это одно и то же. Выбранные пользователем
+    остаются все и вытесняют остальных."""
+    kept: dict[str, list[Candidate]] = {}
+    for name, place in sorted(found, key=lambda item: item[1].id not in chosen):
+        same = kept.setdefault(normalize_name(name) or name, [])
+        if place.id in chosen or all(
+            haversine_m(place.lat, place.lon, other.lat, other.lon) > DUPLICATE_DISTANCE_M for other in same
+        ):
+            same.append(place)
+    ids = {place.id for same in kept.values() for place in same}
+    return [place for _, place in found if place.id in ids]
 
 
 async def recommend_places(

@@ -165,6 +165,11 @@ def _osrm_base_url(profile: Profile) -> str:
     return settings.osrm_foot_url if profile is Profile.foot else settings.osrm_car_url
 
 
+def served_by_own(profile: Profile, points: list[GeoPoint]) -> bool:
+    """Строит ли этот маршрут свой OSRM. Остальные достаются внешнему серверу, по одному за раз."""
+    return bool(_osrm_base_url(profile)) and in_own_region(points)
+
+
 async def _running_map_version(profile: Profile, point: GeoPoint) -> str | None:
     """Версия карты, с которой сейчас работает свой OSRM. None — он не настроен или не отвечает.
     Спрашивается у него самого: файлы на диске обновляются раньше, чем он перезапустится."""

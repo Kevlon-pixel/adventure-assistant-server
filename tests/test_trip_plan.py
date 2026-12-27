@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import pairwise
 from math import ceil
@@ -105,14 +106,13 @@ async def test_days_go_through_the_cities_in_order(client, make_place):
     assert all("09:00:00" <= day["stops"][0]["start_time"] <= "09:15:00" for day in plan["days"])
 
 
-@pytest.mark.parametrize("hotel", [None, near(KALININGRAD, 3000, 2000)])
-async def test_day_starts_and_ends_at_the_start_point(client, make_place, hotel):
+async def test_day_starts_and_ends_at_the_start_point(client, make_place):
+    start = near(KALININGRAD, 3000, 2000)
     for number in range(5):
         await make_place(f"Место {number}", *near(KALININGRAD, -400 * number, 300 * number))
 
-    day = (await request_plan(client, city(start=hotel), profile="foot"))["days"][0]
+    day = (await request_plan(client, city(start=start), profile="foot"))["days"][0]
 
-    start = hotel or KALININGRAD
     points = [(stop["place"]["lat"], stop["place"]["lon"]) for stop in day["stops"]]
     there = estimate_travel(*start, *points[0], Profile.foot)
     back = estimate_travel(*points[-1], *start, Profile.foot)
@@ -128,15 +128,50 @@ async def test_day_starts_and_ends_at_the_start_point(client, make_place, hotel)
     assert day["duration_min"] == ceil(leaves + back[1] / 60)
 
 
+async def test_without_a_start_the_day_goes_from_the_first_place_to_the_last(client, make_place):
+    for number in range(5):
+        await make_place(f"Место {number}", *near(KALININGRAD, 2000 + 400 * number), visit_duration_min=60)
+
+    for profile in Profile:
+        day = (await request_plan(client, city(), profile=profile))["days"][0]
+        stops = day["stops"]
+        assert len(stops) == 5 and day["return_leg"] is None
+        assert (stops[0]["travel_distance_m"], stops[0]["travel_duration_s"]) == (0, 0)
+        assert stops[0]["start_time"] == "10:00:00"
+        points = [(stop["place"]["lat"], stop["place"]["lon"]) for stop in stops]
+        between = sum(estimate_travel(*a, *b, profile)[0] for a, b in pairwise(points))
+        assert day["distance_m"] == pytest.approx(between, abs=1)
+        # Места на одной линии обходятся подряд: замыкать круг незачем.
+        assert between == pytest.approx(1600 * 1.3, rel=0.01)
+        hours, minutes, _ = map(int, stops[-1]["start_time"].split(":"))
+        assert day["duration_min"] == (hours - 10) * 60 + minutes + stops[-1]["duration_min"]
+
+
+async def test_days_of_one_place_without_a_start(client, make_place):
+    chosen = await make_place("Выбранное", *near(KALININGRAD, 4000), popularity=0, visit_duration_min=250)
+    await make_place("Музей", *near(KALININGRAD, -3000), visit_duration_min=250)
+    # До него от города не дойти и не вернуться, даже если день с него и начать.
+    remote = await make_place("Далёкое", *near(KALININGRAD, 9000), popularity=1)
+    plan = await request_plan(client, city(days=3), profile="foot", include_place_ids=[chosen, remote])
+    assert sorted(names(plan)) == ["Выбранное", "Музей"]
+    assert plan["unplaced_place_ids"] == [remote]
+    assert [(d["distance_m"], d["duration_min"], d["return_leg"]) for d in plan["days"]] == [
+        (0, 250, None),
+        (0, 250, None),
+        (0, 0, None),
+    ]
+
+
 async def test_way_back_is_part_of_the_time_budget(client, make_place):
     # Дорога на машине — около 100 минут в один конец.
     far = near(KALININGRAD, 57_700)
     await make_place("Далеко", *far, visit_duration_min=90)
-    plan = await request_plan(client, city(radius_km=90), pace="relaxed")
+    trip = city(radius_km=90, start=KALININGRAD)
+    plan = await request_plan(client, trip, pace="relaxed")
     assert names(plan) == ["Далеко"]
     # Без обратного пути хватило бы и на это.
     await make_place("Далеко и надолго", *far, visit_duration_min=150, popularity=1)
-    plan = await request_plan(client, city(radius_km=90), pace="relaxed")
+    plan = await request_plan(client, trip, pace="relaxed")
     assert names(plan) == ["Далеко"]
 
 
@@ -186,7 +221,7 @@ async def test_remaining_time_goes_to_the_best_places(client, make_place):
     for number in range(30):
         await make_place(f"Безвестный {number}", *KALININGRAD, popularity=0.05)
     for number in range(3):
-        await make_place(f"Известный {number}", *KALININGRAD, popularity=0.9)
+        await make_place(f"Известный {number}", *KALININGRAD, popularity=0.9, visit_duration_min=90)
     await make_place("Вне интересов", *KALININGRAD, category="park", popularity=1, visit_duration_min=90)
     plan = await request_plan(client, city(), interests=["museum"])
     assert {"Известный 0", "Известный 1", "Известный 2"} <= set(names(plan))
@@ -207,7 +242,12 @@ async def test_neighbour_city_keeps_its_own_places(client, make_place):
     """Круг первого города накрывает второй, но к приезду туда должно остаться что посмотреть."""
     for number in range(4):
         await make_place(f"Калининград {number}", *near(KALININGRAD, 100 * number), popularity=0.2)
-        await make_place(f"Светлогорск {number}", *near(SVETLOGORSK, 100 * number), popularity=1)
+        await make_place(
+            f"Светлогорск {number}",
+            *near(SVETLOGORSK, 100 * number),
+            popularity=1,
+            visit_duration_min=90,
+        )
     plan = await request_plan(client, city(radius_km=90, days=2), city(SVETLOGORSK))
     assert set(names(plan, 1)) == {f"Светлогорск {number}" for number in range(4)}
 
@@ -275,8 +315,8 @@ async def test_unready_areas_are_all_listed(client, make_place):
     [
         {"destinations": []},
         {"destinations": [city()] * 21},
-        {"destinations": [city(days=8), city(days=7)]},
-        {"destinations": [city(days=15)]},
+        {"destinations": [city(days=16), city(days=15)]},
+        {"destinations": [city(days=31)]},
         {"destinations": [city(days=0)]},
         {"destinations": [city(radius_km=0)]},
         {"destinations": [city(center=(91, 0))]},
@@ -290,10 +330,18 @@ async def test_validation(client, body):
     assert (await client.post(URL, json={"interests": [], **body})).status_code == 422
 
 
-async def test_fourteen_cities_and_days_are_allowed(client):
-    plan = await request_plan(client, *[city()] * 14)
-    assert [day["destination_index"] for day in plan["days"]] == list(range(14))
-    assert len((await request_plan(client, city(days=14)))["days"]) == 14
+async def test_thirty_days_are_allowed(client):
+    plan = await request_plan(client, *[city()] * 14, city(days=16))
+    assert [day["destination_index"] for day in plan["days"]] == [*range(14), *[14] * 16]
+    assert len((await request_plan(client, city(days=30)))["days"]) == 30
+
+
+async def test_several_long_trips_wait_for_their_turn(client, make_place, monkeypatch):
+    await make_place("Музей", *KALININGRAD)
+    monkeypatch.setattr(recommendations, "TRIP_PLAN_WAIT_S", 30)
+    body = {"destinations": [city(days=30)]}
+    responses = await asyncio.gather(*(client.post(URL, json=body) for _ in range(6)))
+    assert [response.status_code for response in responses] == [200] * 6
 
 
 async def test_guests_share_the_limit_and_users_use_saved_interests(
@@ -406,11 +454,19 @@ async def test_places_gone_during_the_calculation_are_left_out(client, make_plac
         asyncio.run_coroutine_threadsafe(remove(), loop).result(10)
         return trip
 
-    before = await request_plan(client, city(), interests=["beach"], profile="foot", pace="intense")
+    trip = city(start=KALININGRAD)
+    before = await request_plan(client, trip, interests=["beach"], profile="foot", pace="intense")
     assert set(names(before)) == set(ids) and before["uncovered_interests"] == []
     monkeypatch.setattr(recommendations, "build_trip", interrupted)
     gone += ["Пляж", "В"]
-    plan = await request_plan(client, city(), interests=["beach"], profile="foot", pace="intense")
+    without_start = await request_plan(client, city(), interests=["beach"], profile="foot", pace="intense")
+    assert set(names(without_start)) == {"А", "Б"}
+    [day] = without_start["days"]
+    assert day["stops"][0]["travel_distance_m"] == 0 and day["return_leg"] is None
+    between = estimate_travel(*points["А"], *points["Б"], Profile.foot)[0]
+    assert day["distance_m"] == pytest.approx(between, abs=1)
+
+    plan = await request_plan(client, trip, interests=["beach"], profile="foot", pace="intense")
     assert set(names(plan)) == {"А", "Б"}
     assert plan["uncovered_interests"] == [{"destination_index": 0, "interests": ["beach"]}]
     # Дорога и время посчитаны без пропавших мест.
@@ -463,16 +519,16 @@ async def test_heavy_plans_leave_connections_and_get_a_quick_refusal(
         return build_trip(*args)
 
     monkeypatch.setattr(recommendations, "build_trip", slow)
-    waiting = recommendations.MAX_WAITING_TRIP_DAYS // 14
+    waiting = recommendations.MAX_WAITING_TRIP_DAYS // 30
     accepted = recommendations.MAX_TRIP_PLANS + waiting
-    body = {"destinations": [city(days=14)], "interests": []}
+    body = {"destinations": [city(days=30)], "interests": []}
     # Вошедший занимает соединение ещё при проверке токена.
     plans = [
         asyncio.create_task(client.post(URL, json=body, headers=account.headers)) for _ in range(accepted)
     ]
     try:
         await asyncio.to_thread(started.wait, 10)
-        while recommendations._waiting_trip_days < waiting * 14:
+        while recommendations._waiting_trip_days < waiting * 30:
             await asyncio.sleep(0.01)
         assert len(running) == recommendations.MAX_TRIP_PLANS
         assert get_engine().pool.checkedout() == 0
@@ -620,7 +676,113 @@ async def test_waiting_time_is_enough_for_ordinary_trips_only():
     assert 3 <= recommendations.TRIP_PLAN_WAIT_S <= 10
 
 
+async def test_one_of_namesakes_side_by_side_is_suggested(client, make_place):
+    """Музей Лувр и замок Лувр — разные записи каталога, но смотреть их дважды незачем."""
+    museum = await make_place("Лувр", *KALININGRAD, popularity=0.94, visit_duration_min=60)
+    castle = await make_place("«Лувр»", *near(KALININGRAD, 63), category="castle", popularity=0.88)
+    await make_place("Лувр", *near(KALININGRAD, 1000), category="art", popularity=0.5)
+
+    async def plan_with(*ids: str) -> list[tuple[str, str]]:
+        plan = await request_plan(client, city(days=2), include_place_ids=list(ids))
+        offered = [h["place"] for h in plan["highlights"]]
+        places = [stop["place"] for day in plan["days"] for stop in day["stops"]] + offered
+        return sorted((place["name"], place["category"]) for place in places)
+
+    assert await plan_with() == [("Лувр", "art"), ("Лувр", "museum")]
+    # Выбранное пользователем остаётся, даже если соседнее известнее.
+    assert await plan_with(castle) == [("«Лувр»", "castle"), ("Лувр", "art")]
+    assert await plan_with(castle, museum) == [("«Лувр»", "castle"), ("Лувр", "art"), ("Лувр", "museum")]
+
+
+async def test_namesake_is_not_offered_beside_the_plan(client, make_place):
+    await make_place("Лувр", *KALININGRAD, popularity=0.94, visit_duration_min=400)
+    await make_place("Лувр", *near(KALININGRAD, 100), popularity=0.9, visit_duration_min=400)
+    plan = await request_plan(client, city())
+    assert names(plan) == ["Лувр"] and plan["highlights"] == []
+
+
+async def test_unreadable_names_give_way_to_readable(client, make_place):
+    """Название из одних иероглифов пользователю ничего не скажет."""
+    for number in range(4):
+        point = near(KALININGRAD, 100 * number)
+        await make_place(f"漢字博物館{number}", *point, popularity=0.55, visit_duration_min=180)
+        await make_place(f"Музей {number}", *point, visit_duration_min=180)
+    chosen = await make_place("泉屋博古館", *near(KALININGRAD, 300), popularity=0, visit_duration_min=180)
+
+    plan = await request_plan(client, city(days=2), interests=["museum"])
+    assert sorted(names(plan)) == [f"Музей {number}" for number in range(4)]
+    # Выбранное пользователем остаётся, а при нехватке читаемых день не пустует.
+    assert "泉屋博古館" in names(await request_plan(client, city(days=2), include_place_ids=[chosen]))
+    assert len(names(await request_plan(client, city(days=3)))) == 6
+
+
 # Ниже — сам алгоритм, без базы.
+
+
+def test_unreadable_outstanding_place_is_offered_when_there_is_no_other():
+    unreadable = replace(sight("寺", 0.94), readable=False)
+    readable = sight("башня", 0.93, 1000)
+    assert outstanding(unreadable, readable) == [readable]
+    assert outstanding(unreadable, readable, planned=(readable,)) == [unreadable]
+
+
+@pytest.mark.parametrize("start", [None, KALININGRAD])
+@pytest.mark.parametrize("known", [0.1, 0.9])
+def test_unreadable_place_is_added_to_a_half_empty_day_only(start, known):
+    """Остаток почти полного дня иероглифами не добивается, а полупустой день ими дополняется."""
+
+    def place(minutes: int, popularity: float = 0.5, readable: bool = True) -> Candidate:
+        return Candidate(uuid.uuid4(), *KALININGRAD, "museum", popularity, minutes, readable)
+
+    unreadable = [place(30, known, readable=False) for _ in range(20)]
+
+    def planned(*readable: Candidate) -> list[Candidate]:
+        stay = CityStay(KALININGRAD, start, 1, [*readable, *unreadable])
+        [[day]] = build_trip([stay], set(), Profile.foot, Pace.normal)
+        return [stop.candidate for stop in day.stops]
+
+    full = [place(150), place(100)]
+    assert set(planned(*full)) == set(full)
+    # Занятой становится половина дня, а не весь: 150 минут и ещё две по 30.
+    assert sorted(c.visit_min for c in planned(full[0])) == [30, 30, 150]
+
+
+def test_days_without_a_start_stay_near_the_center():
+    """Когда дорога до первого места ничего не стоит, день мог бы начаться и на краю области."""
+    rnd = random.Random(4)
+    radius_m = 5700
+    places = []
+    while len(places) < 400:
+        north, east = rnd.uniform(-1, 1), rnd.uniform(-1, 1)
+        if north**2 + east**2 <= 1:
+            point = near(KALININGRAD, north * radius_m, east * radius_m)
+            category, minutes = rnd.choice("abcdefg"), rnd.choice([20, 30, 45, 60, 90])
+            places.append(Candidate(uuid.UUID(int=len(places)), *point, category, 0.7, minutes))
+    [trip] = build_trip([CityStay(KALININGRAD, None, 10, places)], set(), Profile.foot, Pace.normal)
+    remoteness = [
+        sum(haversine_m(*KALININGRAD, s.candidate.lat, s.candidate.lon) for s in day.stops) / len(day.stops)
+        for day in trip
+    ]
+    # В среднем по кругу до места две трети радиуса.
+    assert sum(remoteness) / len(remoteness) < 0.62 * radius_m
+
+
+@pytest.mark.parametrize("profile", list(Profile))
+def test_days_without_a_start_fit_the_limits(profile):
+    for seed in range(15):
+        places = scatter(200, seed, 0.05 if profile is Profile.foot else 0.5)
+        stays = [CityStay(KALININGRAD, None, 3, places), CityStay(SVETLOGORSK, None, 2, places)]
+        interests = {"museum", "beach"}
+        for plan in build_trip(stays, interests, profile, Pace.normal, [places[0].id]):
+            assert interests <= {stop.candidate.category for day in plan for stop in day.stops}
+            for day in plan:
+                points = [(s.candidate.lat, s.candidate.lon) for s in day.stops]
+                metres = sum(estimate_travel(*a, *b, profile)[0] for a, b in pairwise(points))
+                assert day.stops[0].arrive_min == day.stops[0].travel_distance_m == 0
+                assert day.return_distance_m == day.return_duration_s == 0
+                assert day.distance_m == pytest.approx(metres, abs=1)
+                assert metres <= TRIP_MAX_KM[profile] * 1000 + 1
+                assert day.duration_min <= DAY_BUDGET_MIN[Pace.normal]
 
 
 def sight(name: str, popularity: float, north_m: float = 0, category: str = "monument") -> Candidate:

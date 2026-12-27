@@ -10,7 +10,7 @@ from app.schemas.routing import PlanDay, RouteLeg
 from app.schemas.trip import MAX_TRIP_DESTINATIONS, Latitude, Longitude, Text
 
 # Сколько дней можно подобрать за один запрос — на всю поездку, а не на город.
-MAX_PLAN_DAYS = 14
+MAX_PLAN_DAYS = 30
 
 
 class TripPlanDestination(BaseModel):
@@ -23,7 +23,7 @@ class TripPlanDestination(BaseModel):
     lon: Longitude
     radius_km: float = Field(gt=0, le=300, allow_inf_nan=False)
     days: int = Field(ge=1, le=MAX_PLAN_DAYS)
-    # Отель или точка на карте. null — день начинается от центра города.
+    # Отель или точка на карте. null — день начинается с первого места и заканчивается последним.
     start: GeoPoint | None = None
 
 
@@ -45,11 +45,12 @@ class TripPlanRequest(BaseModel):
 
 
 class TripPlanDay(PlanDay):
-    """День поездки. `distance_m` и `duration_min` включают путь от старта и обратно."""
+    """День поездки. `distance_m` и `duration_min` включают путь от старта и обратно, если старт задан;
+    без него дорога до первого места — ноль."""
 
     # Номер города в запросе.
     destination_index: int
-    # Возвращение от последнего места к точке старта. null — день пуст.
+    # Возвращение от последнего места к точке старта. null — день пуст или старт не задан.
     return_leg: RouteLeg | None
     # True — расстояния и время оценены по прямой, а не построены по дорогам.
     approximate: bool
