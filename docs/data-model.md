@@ -53,6 +53,7 @@ erDiagram
         date end_date
         jsonb destinations "города и точки старта"
         string travel_profile "foot | car, пусто — не выбран"
+        bool archived "убрана в архив вручную"
         timestamptz updated_at "время правки на устройстве"
         timestamptz deleted_at
         bigint server_seq
@@ -179,4 +180,5 @@ erDiagram
 - `0012` — убранные места; исправляет пустые галереи и интересы к удалённым
   категориям;
 - `0013` — способ передвижения в поездке;
-- `0014` — индекс пунктов по месту.
+- `0014` — индекс пунктов по месту;
+- `0015` — отметка «поездка в архиве».
