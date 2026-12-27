@@ -2,7 +2,20 @@ import uuid
 from datetime import date, datetime, time
 
 from geoalchemy2 import Geography
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, Time, func
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    Time,
+    false,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,6 +38,8 @@ class Trip(SyncMixin, Base):
     destinations: Mapped[list[dict]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     # Способ передвижения (`Profile`); NULL — не выбран.
     travel_profile: Mapped[str | None] = mapped_column(String(10))
+    # Убрана в архив вручную, до окончания. Архив по датам вычисляет приложение.
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
 
 class TripItem(SyncMixin, Base):

@@ -34,6 +34,8 @@ _DUE_QUERY = text(
     LEFT JOIN places p ON p.id = i.place_id
     WHERE i.deleted_at IS NULL
       AND t.deleted_at IS NULL
+      -- Отметки об отправленном архив не трогает: после возврата поездки они не дадут повтора.
+      AND NOT t.archived
       -- Грубый отбор по датам: без него каждая проверка считала бы момент начала для всех
       -- пунктов всех поездок, включая давно прошедшие. Запас в сутки покрывает любой пояс.
       AND t.start_date <= :day_to

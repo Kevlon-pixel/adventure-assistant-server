@@ -90,6 +90,8 @@ class TripData(BaseModel):
     destinations: list[TripDestinationData] = Field(default_factory=list, max_length=MAX_TRIP_DESTINATIONS)
     # Способ передвижения; null — не выбран. Поля нет в запросе — сохранённый выбор остаётся.
     travel_profile: Profile | None = None
+    # Убрана в архив вручную, до окончания. Поля нет в запросе — сохранённая отметка остаётся.
+    archived: bool = False
     updated_at: Timestamp
     deleted_at: Timestamp | None = None
 

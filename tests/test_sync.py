@@ -540,6 +540,42 @@ async def test_invalid_travel_profile(client, make_account, profile):
     assert (stored[saved["id"]]["title"], stored[saved["id"]]["travel_profile"]) == (saved["title"], "car")
 
 
+async def test_archived_reaches_another_device(client, make_account):
+    account = await make_account()
+    trip = trip_payload(updated_at=now_iso(-50))
+    # Новая поездка без поля — не в архиве, но в ответе поле есть всегда.
+    first = await sync(client, account, trips=[trip])
+    assert first["trips"][0]["archived"] is False
+
+    cursor = first["cursor"]
+    for value, offset in ((True, -40), (False, -30)):
+        edit = {**trip, "archived": value, "updated_at": now_iso(offset)}
+        assert (await sync(client, account, trips=[edit]))["trips"][0]["archived"] is value
+        # Другое устройство узнаёт об отметке по своему курсору, новое — при первой синхронизации.
+        changed = await sync(client, account, cursor=cursor)
+        assert [(t["id"], t["archived"]) for t in changed["trips"]] == [(trip["id"], value)]
+        assert (await pull(client, account))["trips"][0]["archived"] is value
+        cursor = changed["cursor"]
+
+
+async def test_old_app_does_not_reset_archived(client, make_account):
+    account = await make_account()
+    trip = trip_payload(archived=True, updated_at=now_iso(-50))
+    await sync(client, account, trips=[trip])
+
+    # Прежнее приложение правит название и о поле не знает.
+    edit = {**trip, "title": "Новое название", "updated_at": now_iso(-10)}
+    del edit["archived"]
+    await sync(client, account, trips=[edit])
+    stored = (await pull(client, account))["trips"][0]
+    assert (stored["title"], stored["archived"]) == ("Новое название", True)
+
+    # Более ранний возврат из архива проигрывает целиком, как и любая устаревшая правка.
+    late = {**trip, "archived": False, "updated_at": now_iso(-30)}
+    result = await sync(client, account, cursor=2**62, trips=[late])
+    assert (result["trips"][0]["title"], result["trips"][0]["archived"]) == ("Новое название", True)
+
+
 async def test_invalid_items_and_notes_do_not_block_the_rest(client, make_account):
     account = await make_account()
     trip = trip_payload()

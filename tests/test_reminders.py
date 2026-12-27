@@ -156,6 +156,30 @@ async def test_started_untimed_and_deleted_items_are_skipped(client, make_accoun
     assert sender.sent == []
 
 
+async def test_archived_trip_is_silent_until_returned(client, make_account):
+    account = await make_account()
+    await register(client, account)
+    trip, first = await plan_item(client, account)
+    sender = FakeSender()
+
+    async def archive(value: bool, **extra) -> None:
+        body = {"trips": [{**trip, "archived": value, "updated_at": now_iso()}], **extra}
+        response = await client.post("/sync", json=body, headers=account.headers)
+        assert response.status_code == 200 and response.json()["rejected"] == [], response.text
+
+    assert await run(sender, EVENT_UTC - timedelta(minutes=25)) == 1
+
+    # Второй пункт появляется вместе с уходом поездки в архив: напоминания о нём нет.
+    second = {**first, "id": str(uuid.uuid4()), "custom_title": "Кафедральный собор", "updated_at": now_iso()}
+    await archive(True, items=[second])
+    assert await run(sender, EVENT_UTC - timedelta(minutes=20)) == 0
+
+    # После возврата приходит только неотправленное: первое напоминание не повторяется.
+    await archive(False)
+    assert await run(sender, EVENT_UTC - timedelta(minutes=15)) == 1
+    assert [data["item_id"] for _, data, _ in sender.sent] == [first["id"], second["id"]]
+
+
 async def test_rescheduled_item_gets_new_reminder(client, make_account):
     account = await make_account()
     await register(client, account)
