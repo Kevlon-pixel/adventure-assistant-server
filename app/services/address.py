@@ -20,6 +20,7 @@ from app.core.cache import get_cache
 from app.core.config import get_settings
 from app.core.errors import OverloadedError
 from app.schemas.address import AddressOut
+from app.services.catalog_rules import _is_readable
 
 log = logging.getLogger("planner.address")
 
@@ -31,6 +32,12 @@ _AREA_REACH_M = 300.0
 
 # Части адреса, которые заменяют улицу, от мелких к крупным.
 _AREA_KEYS = ("square", "city_block", "residential", "neighbourhood", "quarter", "suburb")
+# Части города — на случай, когда всё более точное записано нечитаемым письмом.
+_CITY_PART_KEYS = ("borough", "city_district")
+_CITY_KEYS = ("city", "town", "village")
+
+# Буквы, которые есть и в латинских названиях: узбекское «koʻchasi», испанское «Calle 1ª».
+_LATIN_SIGNS = str.maketrans("", "", "ʻʼʹʺªº")
 
 _LOCK = "address:lock"
 _PAUSE = "address:pause"
@@ -73,22 +80,35 @@ def _distance_m(geometry: dict, lat: float, lon: float) -> float:
     return float(shapely.distance(local, shapely.Point(0, 0)))
 
 
-def parse_address(data: Any, lat: float, lon: float) -> str | None:
-    """Адрес из ответа Nominatim. None — рядом ничего нет; ValueError — ответ не по формату."""
+def _is_shown(name: str) -> bool:
+    """Прочтёт ли название пользователь: только латиница, кириллица и обычные цифры."""
+    if any(char.isdecimal() and not char.isascii() for char in name):
+        return False
+    return _is_readable(name.translate(_LATIN_SIGNS))
+
+
+def parse_address(data: Any, lat: float, lon: float, area_keys: tuple[str, ...] = _AREA_KEYS) -> list[str]:
+    """Возможные адреса из ответа Nominatim, от точного к общему. Пусто — рядом ничего нет;
+    ValueError — ответ не по формату."""
     try:
         # Так, с кодом 200, он отвечает о точке, вокруг которой данных нет.
         if data.get("error") == "Unable to geocode":
-            return None
+            return []
         parts = data["address"]
         distance_m = _distance_m(data["geojson"], lat, lon)
         road, house = parts.get("road"), parts.get("house_number")
+        # Район, названный как сам город, ничего не добавляет: город приложение показывает само.
+        cities = {parts.get(key) for key in _CITY_KEYS}
     except (AttributeError, KeyError, TypeError, shapely.errors.ShapelyError) as exc:
         raise ValueError(f"unexpected nominatim response: {type(exc).__name__}") from exc
+    names = []
     if road and distance_m <= _STREET_REACH_M:
-        return f"{road}, {house}" if house and distance_m <= _HOUSE_REACH_M else road
+        if house and distance_m <= _HOUSE_REACH_M:
+            names.append(f"{road}, {house}")
+        names.append(road)
     if distance_m <= _AREA_REACH_M:
-        return next((parts[key] for key in _AREA_KEYS if parts.get(key)), None)
-    return None
+        names += [parts[key] for key in area_keys if parts.get(key) and parts[key] not in cities]
+    return names
 
 
 def _unavailable(retry_after_s: float) -> OverloadedError:
@@ -124,13 +144,13 @@ def _pause_s(error: Exception) -> int:
     return pause_s
 
 
-async def _request_address(lat: float, lon: float) -> str | None:
+async def _request(http: httpx.AsyncClient, lat: float, lon: float, language: str) -> Any:
     settings = get_settings()
     # Почта из общего контакта этому источнику не нужна, адрес сайта — можно.
     contact = settings.source_contact
     suffix = f" ({contact})" if contact and "@" not in contact else ""
     # Таймаут httpx отсчитывается заново на каждую порцию ответа, поэтому общий срок — отдельно.
-    async with asyncio.timeout(settings.geocoding_timeout_s), _new_client() as http:
+    async with asyncio.timeout(settings.geocoding_timeout_s):
         response = await http.get(
             f"{settings.geocoding_url.rstrip('/')}/reverse",
             params={
@@ -142,7 +162,7 @@ async def _request_address(lat: float, lon: float) -> str | None:
                 "layer": "address",
                 "addressdetails": 1,
                 # Без перевода приходит местное название: русские улицы часто не помечены как русские.
-                "accept-language": "ru",
+                "accept-language": language,
                 # По контуру видно, далеко ли объект; упрощение примерно до 5 м.
                 "polygon_geojson": 1,
                 "polygon_threshold": 0.00005,
@@ -151,7 +171,7 @@ async def _request_address(lat: float, lon: float) -> str | None:
             timeout=settings.geocoding_timeout_s,
         )
     response.raise_for_status()
-    return parse_address(response.json(), lat, lon)
+    return response.json()
 
 
 async def find_address(lat: float, lon: float) -> AddressOut:
@@ -160,7 +180,7 @@ async def find_address(lat: float, lon: float) -> AddressOut:
     # 4 знака после запятой — до 11 м. Источник спрашивают о той же округлённой точке: ответ
     # не зависит от того, кто из соседей спросил первым.
     lat, lon = round(lat, 4), round(lon, 4)
-    key = f"address:v1:{lat:.4f},{lon:.4f}"
+    key = f"address:v2:{lat:.4f},{lon:.4f}"
     cache = get_cache()
 
     def answer(address: str | None) -> AddressOut:
@@ -174,16 +194,27 @@ async def find_address(lat: float, lon: float) -> AddressOut:
 
     interval_s = settings.geocoding_interval_s
     token = uuid.uuid4().hex
-    # Срок замка — на случай, если процесс погибнет, не освободив его.
-    await _take_turn(token, interval_s + settings.geocoding_timeout_s + 1)
+    # Срок замка — на случай, если процесс погибнет, не освободив его. Под замком бывает два запроса,
+    # и каждый занимает не меньше паузы. Всего пользователь ждёт очередь и два запроса — 6,5 секунды.
+    await _take_turn(token, 2 * max(interval_s, settings.geocoding_timeout_s) + 1)
     started = None
     try:
         # Пока запрос ждал, ту же точку мог узнать другой.
         cached = await cache.get_json(key)
         if cached is not None:
             return answer(cached["address"])
-        started = time.monotonic()
-        address = await _request_address(lat, lon)
+        async with _new_client() as http:
+            started = time.monotonic()
+            names = parse_address(await _request(http, lat, lon, "ru"), lat, lon)
+            address = names[0] if names else None
+            if address is not None and not _is_shown(address):
+                # Русского названия нет, а местное не прочесть. Английский сразу не просят: он вытеснил
+                # бы местные названия на кириллице и латинице.
+                await asyncio.sleep(interval_s - (time.monotonic() - started))
+                started = time.monotonic()
+                data = await _request(http, lat, lon, "ru,en")
+                names = parse_address(data, lat, lon, _AREA_KEYS + _CITY_PART_KEYS)
+                address = next(filter(_is_shown, names), None)
         await cache.set_json(key, {"address": address}, settings.geocoding_cache_ttl_s)
         return answer(address)
     except (httpx.HTTPError, TimeoutError, ValueError) as exc:

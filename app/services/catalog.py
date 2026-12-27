@@ -33,6 +33,7 @@ from app.schemas.catalog import (
     PlaceOut,
     PlacePage,
     PlaceUpdate,
+    visit_minutes,
 )
 from app.services.geo import geog_point
 
@@ -299,6 +300,9 @@ async def create_place(session: AsyncSession, body: PlaceCreate, editor: User) -
 async def update_place(session: AsyncSession, place_id: uuid.UUID, body: PlaceUpdate) -> PlaceOut:
     place = await _place(session, place_id)
     data = body.model_dump(exclude_unset=True)
+    # Приложение присылает обратно и то время, которое сервер посчитал сам: своим оно не становится.
+    if place.visit_duration_min is None and data.get("visit_duration_min") == visit_minutes(place):
+        del data["visit_duration_min"]
     if "category" in data:
         place.category_id = (await _category_by_slug(session, data.pop("category"))).id
     lat, lon = data.pop("lat", None), data.pop("lon", None)

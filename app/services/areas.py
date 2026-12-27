@@ -7,11 +7,12 @@
 
 import math
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 
 from geoalchemy2 import Geometry
 from geoalchemy2.shape import to_shape
-from sqlalchemy import cast, func, select
+from sqlalchemy import Row, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import get_cache
@@ -21,6 +22,8 @@ from app.core.types import AreaStatus
 from app.models.area import Area, AreaHotel, Hotel
 from app.schemas.area import AreaOut, AreaRequest, HotelOut, HotelPage
 from app.services import destinations
+from app.services.catalog_rules import DUPLICATE_DISTANCE_M, _is_readable, normalize_name
+from app.services.geo import geog_point, haversine_m
 
 # Ключ блокировки очереди: её держат те, кто ставит область в очередь и берёт из неё, —
 # от проверки до записи.
@@ -58,11 +61,11 @@ async def get_area(session: AsyncSession, area_id: uuid.UUID) -> AreaOut:
 async def list_hotels(
     session: AsyncSession, area_id: uuid.UUID, q: str | None, limit: int, offset: int
 ) -> HotelPage:
-    await _area(session, area_id)
+    """Отели области, от ближайших к точке города; те, чьё название не прочесть, — в конце."""
+    center = to_shape((await _area(session, area_id)).location)
     conditions = [Hotel.id.in_(select(AreaHotel.hotel_id).where(AreaHotel.area_id == area_id))]
     if q and q.strip():
         conditions.append(Hotel.name.icontains(q.strip(), autoescape=True))
-    total = await session.scalar(select(func.count()).select_from(Hotel).where(*conditions))
     geometry = cast(Hotel.location, Geometry)
     rows = await session.execute(
         select(
@@ -75,11 +78,25 @@ async def list_hotels(
             Hotel.stars,
         )
         .where(*conditions)
-        .order_by(Hotel.name, Hotel.id)
-        .limit(limit)
-        .offset(offset)
+        .order_by(func.ST_Distance(Hotel.location, geog_point(center.y, center.x)), Hotel.name, Hotel.id)
     )
-    return HotelPage(items=[HotelOut.model_validate(row) for row in rows], total=total or 0)
+    # Страница вырезается здесь: письменность названия и повторы база не распознаёт, а отелей в
+    # области — до пары тысяч коротких строк.
+    hotels = sorted(_without_repeats(rows), key=lambda hotel: not _is_readable(hotel.name))
+    page = hotels[offset : offset + limit]
+    return HotelPage(items=[HotelOut.model_validate(row) for row in page], total=len(hotels))
+
+
+def _without_repeats(rows: Iterable[Row]) -> list[Row]:
+    """Один отель бывает отмечен в источнике дважды — точкой и зданием. Остаётся первый."""
+    kept: dict[str, list[Row]] = {}
+    unique = []
+    for row in rows:
+        same = kept.setdefault(normalize_name(row.name) or row.name, [])
+        if all(haversine_m(row.lat, row.lon, o.lat, o.lon) > DUPLICATE_DISTANCE_M for o in same):
+            same.append(row)
+            unique.append(row)
+    return unique
 
 
 async def _target(session: AsyncSession, body: AreaRequest) -> dict:

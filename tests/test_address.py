@@ -101,6 +101,110 @@ async def test_address(ask, source, data, expected):
     assert response.json() == {"address": expected, "attribution": ATTRIBUTION}
 
 
+TOKYO_RU = nominatim(road="JR新宿駅西口", house_number="1", neighbourhood="西新宿", quarter="新宿")
+
+
+@pytest.mark.parametrize(
+    ("russian", "english", "expected"),
+    [
+        # Улица и по-английски нечитаема: вместо неё район, затем часть города.
+        (
+            TOKYO_RU,
+            nominatim(road="JR新宿駅西口", neighbourhood="Shinjuku 3", quarter="Shinjuku"),
+            "Shinjuku 3",
+        ),
+        (TOKYO_RU, nominatim(road="JR新宿駅西口", neighbourhood="西新宿", quarter="Shinjuku"), "Shinjuku"),
+        (TOKYO_RU, nominatim(suburb="しんじゅく", city_district="Синдзюку"), "Синдзюку"),
+        (TOKYO_RU, nominatim(road="Meiji-dori Avenue", house_number="1-2"), "Meiji-dori Avenue, 1-2"),
+        # Ничего читаемого, а город приложение показывает само.
+        (TOKYO_RU, TOKYO_RU, None),
+        (TOKYO_RU, nominatim(road="新宿通り", city_district="Калининград"), None),
+        (TOKYO_RU, {"error": "Unable to geocode"}, None),
+        (
+            nominatim(road="شارع التحرير", house_number="١٢"),
+            nominatim(road="Tahrir Street", house_number="١٢"),
+            "Tahrir Street",
+        ),
+        (
+            nominatim(road="Улица Лю", house_number="12号"),
+            nominatim(road="Улица Лю", house_number="12号"),
+            "Улица Лю",
+        ),
+        (nominatim(road="Ερμού"), nominatim(road="Ermou"), "Ermou"),
+        # Расстояние учитывается и во втором ответе.
+        (nominatim(150, suburb="新宿"), nominatim(150, road="Main Street", suburb="Shinjuku"), "Shinjuku"),
+    ],
+)
+async def test_unreadable_address_is_asked_in_english(ask, source, russian, english, expected):
+    answers = {"ru": russian, "ru,en": english}
+    source.answer = lambda request: httpx.Response(200, json=answers[request.url.params["accept-language"]])
+    for _ in range(2):
+        response = await ask()
+        assert response.status_code == 200
+        assert response.json()["address"] == expected
+    assert [request.url.params["accept-language"] for request in source.requests] == ["ru", "ru,en"]
+
+
+@pytest.mark.parametrize(
+    "road",
+    ["Абай даңғылы", "вуліца Леніна", "вулиця Ґалаґана", "Amir Temur koʻchasi", "Straße 1", "Calle 1ª"],
+)
+async def test_local_cyrillic_and_latin_are_kept(ask, source, road):
+    source.answer = lambda _: httpx.Response(200, json=nominatim(road=road, house_number="5"))
+    assert (await ask()).json()["address"] == f"{road}, 5"
+    assert len(source.requests) == 1
+
+
+async def test_area_named_as_the_city_is_skipped(ask, source):
+    source.answer = lambda _: httpx.Response(200, json=nominatim(quarter="Калининград", suburb="Хуфен"))
+    assert (await ask()).json()["address"] == "Хуфен"
+
+
+async def test_second_request_keeps_the_pace_and_the_lock(ask, source, settings):
+    settings(geocoding_interval_s=0.3)
+    source.answer = lambda _: httpx.Response(200, json=TOKYO_RU)
+    first = asyncio.create_task(ask())
+    while not source.requests:
+        await asyncio.sleep(0.01)
+    # Другая точка ждёт, пока закончатся оба запроса о первой; рядом с ней самой ничего нет.
+    second = await ask({"lat": 1, "lon": 1})
+    assert (await first).status_code == second.status_code == 200
+    assert [request.url.params["lat"] for request in source.requests] == ["54.7139"] * 2 + ["1.0000"]
+    assert min(b - a for a, b in zip(source.times, source.times[1:], strict=False)) >= 0.28
+
+
+async def test_lock_outlives_both_requests(ask, source, settings, monkeypatch):
+    settings(geocoding_interval_s=1.1, geocoding_timeout_s=2.5)
+    taken: list[float] = []
+
+    class WatchedCache(cache_module.MemoryCache):
+        async def acquire(self, key: str, token: str, ttl_s: float) -> bool | None:
+            taken.append(ttl_s)
+            return await super().acquire(key, token, ttl_s)
+
+    monkeypatch.setattr(cache_module, "_cache", WatchedCache())
+    await ask()
+    assert taken[0] > 2 * 2.5
+
+
+async def test_failed_second_request_is_not_remembered(ask, source):
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params["accept-language"] == "ru":
+            return httpx.Response(200, json=TOKYO_RU)
+        return httpx.Response(429, headers={"Retry-After": "120"})
+
+    source.answer = answer
+    failed = await ask()
+    assert failed.status_code == 503
+    assert failed.headers["Retry-After"] == "120"
+    assert await cache_module.get_cache().get_json("address:v2:54.7139,20.5015") is None
+
+
+async def test_answers_of_the_previous_version_are_not_used(ask, source):
+    await cache_module.get_cache().set_json("address:v1:54.7139,20.5015", {"address": "西新宿"}, 100)
+    assert (await ask()).json()["address"] == "улица Ленина, 12"
+
+
 def test_distance_is_measured_to_the_outline():
     # Точка внутри большого здания, хотя до его центра далеко.
     lat, lon = POINT["lat"], POINT["lon"]
@@ -208,10 +312,12 @@ async def test_slow_response_is_cut_off(ask, source, settings):
     assert time.monotonic() - started < 2
 
 
-def test_answer_comes_within_four_seconds():
+def test_answer_comes_within_seven_seconds():
     defaults = Settings(_env_file=None)
     fields = type(defaults).model_fields
-    assert fields["geocoding_max_wait_s"].default + fields["geocoding_timeout_s"].default <= 4
+    # Запросов бывает два, и пауза между ними укладывается в срок первого.
+    assert fields["geocoding_interval_s"].default <= fields["geocoding_timeout_s"].default
+    assert fields["geocoding_max_wait_s"].default + 2 * fields["geocoding_timeout_s"].default <= 7
     # Публичный сервер включает только владелец, согласившись с условиями.
     assert fields["geocoding_enabled"].default is False
 
@@ -271,11 +377,19 @@ async def test_long_queue_is_refused_quickly(ask, source, settings):
     assert len(source.requests) == 1
 
 
-# Отдельный процесс сервера: спрашивает три точки подряд через общий Redis.
+# Отдельный процесс сервера: спрашивает три точки подряд через общий Redis. Время отправки он
+# сообщает сам: под нагрузкой соединение устанавливается дольше, и промежутки на приёме искажаются.
 _WORKER = """
-import asyncio, sys
+import asyncio, sys, time
+import httpx
 from app.core.cache import close_cache
+from app.services import address
 from app.services.address import find_address
+
+async def stamp(request):
+    request.headers["X-Sent-At"] = str(time.monotonic())
+
+address._new_client = lambda: httpx.AsyncClient(event_hooks={"request": [stamp]})
 
 async def main():
     for number in range(3):
@@ -302,8 +416,8 @@ async def test_two_processes_share_the_pace():
 
     async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         nonlocal active, overlapped
-        await reader.readuntil(b"\r\n\r\n")
-        times.append(time.monotonic())
+        head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+        times.append(float(head.split("x-sent-at: ")[1].split()[0]))
         active += 1
         overlapped = max(overlapped, active)
         await asyncio.sleep(0.05)

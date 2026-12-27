@@ -1,8 +1,9 @@
 import pytest
 
+from app.core import cache as cache_module
 from app.core.db import get_sessionmaker
 from app.models import Destination, DestinationName
-from app.services.destinations import radius_km, search_key
+from app.services.destinations import _COUNTRY_ALIASES, COUNTRY_NAMES, radius_km, search_key
 
 
 @pytest.fixture
@@ -159,6 +160,107 @@ async def test_search_knows_foreign_and_former_names(client, add_destination):
     # Другие названия занимают только места, оставшиеся после основных.
     assert await ids("par", limit=2) == [3, 4]
     assert await ids("par", limit=3) == [5, 3, 4]
+
+
+async def test_search_within_a_country(client, add_destination):
+    japan = {"country_code": "JP", "country": "Япония"}
+    russia = {"country_code": "RU", "country": "Россия"}
+    await add_destination(1, "Tokyo", "Токио", 35.69, 139.69, population=9_700_000, **japan)
+    await add_destination(2, "Tokushima", "Токусима", 34.07, 134.56, population=250_000, **japan)
+    await add_destination(3, "Toksovo", "Токсово", 60.15, 30.52, population=6_000, **russia)
+    await add_destination(4, "Sevastopol", "Севастополь", 44.6, 33.52, population=547_000)
+
+    async def ids(q: str, **params) -> list[int]:
+        response = await client.get("/destinations/search", params={"q": q, **params})
+        assert response.status_code == 200, response.text
+        return [d["id"] for d in response.json()]
+
+    # Одинаковые запросы идут подряд: ответ одной страны не должен достаться другой из кэша.
+    assert await ids("ток") == [1, 2, 3]
+    assert await ids("ток", country="JP") == await ids("ток", country="jp") == [1, 2]
+    assert await ids("ток", country="Ru") == [3]
+    assert await ids("ток", country="JP", limit=1) == [1]
+    assert await ids("токсово", country="JP") == await ids("ток", country="ZZ") == []
+    # Страна у Севастополя не указана: он находится только без неё.
+    assert await ids("сев") == [4]
+    assert await ids("сев", country="RU") == await ids("сев", country="UA") == []
+
+
+@pytest.mark.parametrize("country", ["", "J", "JPN", "J1", "ЯП", "JP\n", "%%"])
+async def test_search_refuses_a_malformed_country(client, country):
+    response = await client.get("/destinations/search", params={"q": "ток", "country": country})
+    assert response.status_code == 422
+
+
+async def test_countries(client, add_destination):
+    assert (await client.get("/destinations/countries")).json() == []
+    await cache_module.close_cache()
+
+    japan = {"country_code": "JP", "country": "Япония"}
+    await add_destination(1, "Osaka", "Осака", 34.69, 135.5, population=2_700_000, **japan)
+    await add_destination(2, "Tokyo", "Токио", 35.69, 139.69, population=9_700_000, **japan)
+    await add_destination(3, "Hamlet", None, 36.0, 140.0, **japan)
+    await add_destination(4, "Shire", None, 1.5, 2.5, country_code="AA", country="Ямайка")
+    await add_destination(5, "Minsk", "Минск", 53.9, 27.57, country_code="BY", country="Беларусь")
+    await add_destination(6, "Sevastopol", "Севастополь", 44.6, 33.52, population=547_000)
+
+    expected = [
+        {
+            "code": "BY",
+            "name": "Беларусь",
+            "aliases": ["Belarus", "Республика Беларусь", "Белоруссия"],
+            "lat": 53.9,
+            "lon": 27.57,
+        },
+        {"code": "AA", "name": "Ямайка", "aliases": [], "lat": 1.5, "lon": 2.5},
+        {"code": "JP", "name": "Япония", "aliases": ["Japan", "Nippon"], "lat": 35.69, "lon": 139.69},
+    ]
+    response = await client.get("/destinations/countries")
+    assert response.status_code == 200
+    assert response.json() == expected
+
+    # Ответ запоминается, как и поиск, и меняется после загрузки справочника.
+    await add_destination(7, "Yokohama", None, 35.4, 139.6, population=99_000_000, **japan)
+    assert (await client.get("/destinations/countries")).json() == expected
+    await cache_module.invalidate_catalog()
+    assert (await client.get("/destinations/countries")).json()[-1]["lat"] == 35.4
+
+
+async def test_familiar_country_names_do_not_need_a_reload(client, add_destination):
+    """В загруженном раньше справочнике названия из GeoNames, а показываются привычные."""
+    await add_destination(1, "London", "Лондон", 51.5, -0.13, country_code="GB", country="Британия")
+    await add_destination(2, "Seoul", "Сеул", 37.57, 126.98, country_code="KR", country="Республика Корея")
+    await add_destination(3, "Sevastopol", "Севастополь", 44.6, 33.52)
+
+    listed = {c["code"]: c for c in (await client.get("/destinations/countries")).json()}
+    assert {code: country["name"] for code, country in listed.items()} == {
+        "GB": "Великобритания",
+        "KR": "Южная Корея",
+    }
+    assert {"United Kingdom", "Англия", "Британия"} <= set(listed["GB"]["aliases"])
+    assert {"South Korea", "Корея", "Республика Корея"} <= set(listed["KR"]["aliases"])
+
+    found = (await client.get("/destinations/search", params={"q": "лондон"})).json()
+    assert found[0]["country"] == "Великобритания"
+    assert (await resolve(client, 51.5, -0.13)).json()["country"] == "Великобритания"
+    assert (await client.get("/destinations/2")).json()["country"] == "Южная Корея"
+    assert (await resolve(client, 44.6, 33.52)).json()["country"] is None
+
+
+async def test_answers_with_the_former_names_are_not_used(client, add_destination):
+    await add_destination(1, "London", "Лондон", 51.5, -0.13, country_code="GB", country="Британия")
+    for suffix in ("countries", "10:лондон"):
+        await cache_module.get_cache().set_json(f"catalog:v0:destinations:{suffix}", [], 100)
+    assert len((await client.get("/destinations/countries")).json()) == 1
+    assert len((await client.get("/destinations/search", params={"q": "лондон"})).json()) == 1
+
+
+def test_country_aliases_are_clean():
+    assert COUNTRY_NAMES.keys() <= _COUNTRY_ALIASES.keys()
+    for code, aliases in _COUNTRY_ALIASES.items():
+        assert all(alias and alias == alias.strip() for alias in aliases), code
+        assert len(set(aliases)) == len(aliases), code
+        assert COUNTRY_NAMES.get(code) not in aliases, code
 
 
 async def test_get_destination(client, add_destination):

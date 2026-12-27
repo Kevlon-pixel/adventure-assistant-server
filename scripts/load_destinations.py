@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.cache import close_cache, invalidate_catalog
 from app.core.db import dispose_engine, get_sessionmaker
 from app.models import Destination, DestinationName
-from app.services.destinations import search_key
+from app.services.destinations import COUNTRY_NAMES, search_key
 
 BASE_URL = "https://download.geonames.org/export/dump/"
 DATA_DIR = Path(__file__).resolve().parent.parent / "geonames-data"
@@ -68,9 +68,6 @@ EARLIEST_NAME_COUNTRIES = {
     *("RU", "BY", "UA", "MD", "LT", "LV", "EE"),
     *("GE", "AM", "AZ", "KZ", "UZ", "KG", "TJ", "TM"),
 }
-# Прежнее имя страны в GeoNames отмечено как основное и без признака «историческое»:
-# общим правилом «Заир» не отличить.
-COUNTRY_NAMES = {"CD": "Демократическая Республика Конго"}
 # Регионы, у которых страна не указывается: Крым и Севастополь.
 REGIONS_WITHOUT_COUNTRY = {"UA.11", "UA.20"}
 

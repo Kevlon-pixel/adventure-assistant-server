@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Path, Query
 
 from app.api.deps import SessionDep, limit_guests
 from app.schemas.address import AddressOut
-from app.schemas.destination import DestinationOut
+from app.schemas.destination import CountryOut, DestinationOut
 from app.services import destinations
 from app.services.address import find_address
 
@@ -17,9 +17,16 @@ async def search_destinations(
     session: SessionDep,
     q: str = Query(min_length=1, max_length=200, description="Начало названия"),
     limit: int = Query(default=10, ge=1, le=20),
+    country: str | None = Query(default=None, pattern="^[A-Za-z]{2}$", description="Код страны"),
 ) -> list[dict]:
     """Населённые пункты по началу русского, основного или латинского названия."""
-    return await destinations.search(session, q, limit)
+    return await destinations.search(session, q, limit, country)
+
+
+@router.get("/countries", response_model=list[CountryOut])
+async def list_countries(session: SessionDep) -> list[dict]:
+    """Страны справочника по алфавиту."""
+    return await destinations.countries(session)
 
 
 @router.get("/resolve", response_model=DestinationOut)

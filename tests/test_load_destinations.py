@@ -40,6 +40,7 @@ def geonames(tmp_path: Path) -> Path:
         city(6, "Yalta", "PPLA2", "UA", "11", 76_000),
         city(7, "Sevastopol", "PPLA", "UA", "20", 340_000),
         city(8, "Kinshasa", "PPLC", "CD", "06", 16_000_000),
+        city(9, "London", "PPLC", "GB", "ENG", 8_961_989),
     ]
     names = [
         alternate(10, 1, "Калининград"),
@@ -59,6 +60,7 @@ def geonames(tmp_path: Path) -> Path:
         alternate(23, 102, "Крым"),
         alternate(24, 203, "Заир", flags="1\t\t\t"),
         alternate(25, 203, "Демократическая Республика Конго"),
+        alternate(27, 204, "Британия", flags="1\t\t\t"),
     ]
     for file, lines in (("cities500", cities), ("alternateNamesV2", names)):
         with zipfile.ZipFile(tmp_path / f"{file}.zip", "w") as archive:
@@ -74,6 +76,7 @@ def geonames(tmp_path: Path) -> Path:
         + country.format("IN", "India", 201)
         + country.format("UA", "Ukraine", 202)
         + country.format("CD", "Democratic Republic of the Congo", 203)
+        + country.format("GB", "United Kingdom", 204)
     )
     return tmp_path
 
@@ -81,7 +84,7 @@ def geonames(tmp_path: Path) -> Path:
 def test_files_are_parsed(geonames):
     records = {record["id"]: record for record in read_destinations(geonames)}
     # Район города и заброшенный пункт в справочник не попадают.
-    assert records.keys() == {1, 2, 5, 6, 7, 8}
+    assert records.keys() == {1, 2, 5, 6, 7, 8, 9}
 
     kaliningrad = records[1]
     assert kaliningrad["name"] == "Kaliningrad" and kaliningrad["name_ru"] == "Калининград"
@@ -119,6 +122,7 @@ def test_countries_shown_in_a_special_way(geonames):
         ("Sevastopol City", None, None),
     ]
     assert records[8]["country"] == "Демократическая Республика Конго"
+    assert records[9]["country"] == "Великобритания"
 
 
 def test_best_russian_name():
@@ -184,7 +188,7 @@ async def test_repeated_load_updates_the_directory(geonames, client):
     records = read_destinations(geonames)
     async with get_sessionmaker()() as session:
         first = await sync_destinations(session, records)
-    assert (first.added, first.updated, first.removed) == (6, 0, 0)
+    assert (first.added, first.updated, first.removed) == (7, 0, 0)
     found = (await client.get("/destinations/search", params={"q": "калин"})).json()
     assert [d["name"] for d in found] == ["Калининград"]
     former = (await client.get("/destinations/search", params={"q": "Königsberg"})).json()
@@ -195,7 +199,7 @@ async def test_repeated_load_updates_the_directory(geonames, client):
         second = await sync_destinations(session, changed)
         rows = (await session.execute(select(Destination.id, Destination.population))).all()
         named = set(await session.scalars(select(DestinationName.destination_id)))
-    assert (second.added, second.updated, second.removed) == (0, 2, 4)
+    assert (second.added, second.updated, second.removed) == (0, 2, 5)
     assert {tuple(row) for row in rows} == {(1, 475_056), (2, 7)}
     assert named == {1, 2}
 

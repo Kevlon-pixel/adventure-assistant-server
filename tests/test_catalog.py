@@ -2,10 +2,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import JSON
+from sqlalchemy import JSON, select
 
 from app.core.db import get_sessionmaker
-from app.models import Place, Role
+from app.models import Category, Place, Role
+from app.schemas.catalog import visit_minutes_sql
 from app.services.storage import referenced_media
 
 # Опорные точки в Калининграде.
@@ -159,6 +160,102 @@ async def test_edits_invalidate_cache(client, make_account):
     assert (await client.delete(f"/places/{place['id']}", headers=moderator.headers)).status_code == 204
     assert (await client.get(f"/places/{place['id']}")).status_code == 404
     assert (await client.get("/places")).json()["total"] == 0
+
+
+@pytest.mark.parametrize(
+    ("category", "name", "popularity", "minutes"),
+    [
+        ("museum", "Лувр", 0.94, 180),
+        ("museum", "Музей", 0.85, 180),
+        ("museum", "Музей", 0.84, 120),
+        ("museum", "Музей", 0.79, 120),
+        ("museum", "Музей", 0.78, 90),
+        ("park", "Сад", 0.79, 120),
+        ("park", "Сад", 0.78, 60),
+        ("monument", "Эйфелева башня", 0.94, 120),
+        ("sight", "Tokyo Skytree", 0.9, 120),
+        ("architecture", "Останкинская телебашня", 0.899, 90),
+        ("architecture", "Eiffel TOWER", 0.79, 90),
+        ("architecture", "Кривая башня", 0.78, 20),
+        ("monument", "Арка", 0.95, 45),
+        ("architecture", "Мост", 0.79, 45),
+        ("sight", "Площадь", 0.79, 45),
+        ("sight", "Площадь", 0.78, 30),
+        ("religion", "Собор", 0.85, 60),
+        ("religion", "Собор", 0.84, 30),
+        ("museum", "Исаакиевский собор", 0.9, 60),
+        ("museum", "Храм-музей истории", 0.9, 180),
+        ("museum", "Крейсер «Аврора»", 0.9, 90),
+        ("museum", "Подводная лодка Б-413", 0.56, 90),
+        ("castle", "Московский Кремль", 0.91, 120),
+        ("castle", "Большой Кремлёвский дворец", 0.8, 60),
+        ("castle", "Башня Дона", 0.95, 60),
+    ],
+)
+async def test_known_places_take_more_time(client, make_place, category, name, popularity, minutes):
+    place_id = await make_place(name, 54.7, 20.5, category=category, popularity=popularity)
+    assert (await client.get(f"/places/{place_id}")).json()["visit_duration_min"] == minutes
+    assert await minutes_in_queries() == [minutes]
+
+
+async def test_tower_of_a_fortress_and_own_time(client, make_place):
+    """Кремлёвскую башню смотрят снаружи. В описании Останкинской башни кремля нет."""
+    sights = {"category": "architecture", "popularity": 0.95}
+    wall = "Проездная башня стены Московского Кремля"
+    ids = [
+        await make_place("Троицкая башня", 54.7, 20.5, description=wall, **sights),
+        await make_place("Останкинская башня", 54.7, 20.5, description="Телебашня в Москве", **sights),
+        await make_place("Своё время", 54.7, 20.5, visit_duration_min=10, **sights),
+    ]
+    shown = [(await client.get(f"/places/{place_id}")).json()["visit_duration_min"] for place_id in ids]
+    assert shown == [45, 120, 10]
+    assert await minutes_in_queries() == sorted(shown)
+
+
+@pytest.mark.parametrize(
+    ("name", "description", "minutes"),
+    [
+        ("Спас на Крови", "Спас на Крови\u0301 — Правосла\u0301вный храм-памятник в Санкт-Петербурге", 60),
+        ("Аргонавт", "Argonaute — французская подводная лодка", 90),
+        ("Музей флота", "Крейсер, корабль и ледокол", 180),
+        # О чём говорится дальше первых строк, к самому месту не относится.
+        ("Эрмитаж", "Художественный музей. " + "Картины. " * 20 + "Рядом православный храм и крейсер", 180),
+        ("Эрмитаж", None, 180),
+    ],
+)
+async def test_churches_and_ships_among_museums(client, make_place, name, description, minutes):
+    """Их узнают и по описанию: в нём стоят ударения, а название бывает коротким."""
+    place_id = await make_place(name, 54.7, 20.5, popularity=0.9, description=description)
+    assert (await client.get(f"/places/{place_id}")).json()["visit_duration_min"] == minutes
+    assert await minutes_in_queries() == [minutes]
+
+
+async def minutes_in_queries() -> list[int]:
+    async with get_sessionmaker()() as session:
+        query = (
+            select(visit_minutes_sql()).select_from(Place).join(Category, Category.id == Place.category_id)
+        )
+        return sorted(await session.scalars(query))
+
+
+async def test_calculated_time_is_not_saved_as_own(client, make_account, make_place):
+    """Экран модератора возвращает время, которое показал сервер, вместе с остальными полями."""
+    editor = await make_account(role=Role.moderator)
+    place_id = await make_place("Эйфелева башня", 54.7, 20.5, category="monument", popularity=0.94)
+
+    async def save(**fields) -> tuple[int, int | None]:
+        response = await client.patch(f"/places/{place_id}", json=fields, headers=editor.headers)
+        assert response.status_code == 200, response.text
+        async with get_sessionmaker()() as session:
+            own = await session.scalar(select(Place.visit_duration_min))
+        return response.json()["visit_duration_min"], own
+
+    assert await save(name="Башня Эйфеля", visit_duration_min=120) == (120, None)
+    # Место сменило категорию — вместе с ней меняется и посчитанное время.
+    assert await save(category="museum", visit_duration_min=120) == (180, None)
+    assert await save(visit_duration_min=75) == (75, 75)
+    assert await save(visit_duration_min=75, popularity=0.9) == (75, 75)
+    assert await save(visit_duration_min=None) == (180, None)
 
 
 async def test_unpublished_places_are_hidden_from_users(client, make_account):

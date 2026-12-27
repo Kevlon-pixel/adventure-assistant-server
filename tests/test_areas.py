@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 
 from app.core.config import get_settings
 from app.core.db import get_sessionmaker
-from app.models import Area, Destination
+from app.models import Area, AreaHotel, Destination, Hotel
 
 POINT = {"lat": 41.7, "lon": 44.8, "name": "Дача"}
 
@@ -203,3 +203,36 @@ async def test_area_survives_the_removal_of_its_destination(client, tbilisi):
         await session.commit()
     kept = (await client.get(f"/areas/{area['id']}")).json()
     assert kept == area | {"destination_id": None}
+
+
+async def test_hotels_go_from_the_center_and_unreadable_names_are_last(client):
+    area = (await client.post("/areas", json=POINT)).json()
+    async with get_sessionmaker()() as session:
+        for number, (name, metres) in enumerate(
+            [
+                ("Анна", 3000),
+                ("東横イン", 10),
+                ("Яна", 100),
+                ("Hotel Beta", 2000),
+                # Точка и здание одного отеля.
+                ("«Яна»", 200),
+                # А это уже другой отель той же сети.
+                ("Яна", 900),
+                ("東横", 5),
+            ]
+        ):
+            location = f"SRID=4326;POINT(44.8 {POINT['lat'] + metres / 111_100})"
+            hotel = Hotel(name=name, kind="hotel", location=location, osm_type="node", osm_id=number)
+            session.add(hotel)
+            await session.flush()
+            session.add(AreaHotel(area_id=uuid.UUID(area["id"]), hotel_id=hotel.id))
+        await session.commit()
+
+    async def names(**params) -> tuple[list[str], int]:
+        page = (await client.get(f"/areas/{area['id']}/hotels", params=params)).json()
+        return [hotel["name"] for hotel in page["items"]], page["total"]
+
+    ordered = ["Яна", "Яна", "Hotel Beta", "Анна", "東横", "東横イン"]
+    assert await names() == (ordered, 6)
+    assert await names(limit=2, offset=3) == (ordered[3:5], 6)
+    assert await names(q="яна") == (["Яна", "Яна"], 2)
