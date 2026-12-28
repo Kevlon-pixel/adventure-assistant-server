@@ -2,7 +2,7 @@ import asyncio
 from logging.config import fileConfig
 
 from geoalchemy2 import alembic_helpers
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -41,11 +41,29 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _belongs_to_extension(connection: Connection, table: str) -> bool:
+    # Alembic видит таблицы всех схем из search_path, поэтому и здесь имя ищется по видимости.
+    return connection.scalar(
+        text(
+            "SELECT EXISTS (SELECT FROM pg_depend d JOIN pg_class c ON c.oid = d.objid"
+            " WHERE d.classid = 'pg_class'::regclass AND d.deptype = 'e'"
+            " AND c.relname = :table AND pg_table_is_visible(c.oid))"
+        ),
+        {"table": table},
+    )
+
+
 def do_run_migrations(connection: Connection) -> None:
+    def include_object(obj, name, type_, reflected, compare_to) -> bool:
+        # Таблицы расширений (PostGIS, а в образе postgis/postgis ещё topology и tiger) моделям не
+        # принадлежат. Их узнаём по записи о владельце в самой базе: имена зависят от образа, а таблицу
+        # приложения с похожим именем сравнение пропускать не должно.
+        return not (type_ == "table" and reflected and _belongs_to_extension(connection, name))
+
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
-        include_object=alembic_helpers.include_object,
+        include_object=include_object,
         process_revision_directives=alembic_helpers.writer,
         render_item=alembic_helpers.render_item,
     )
