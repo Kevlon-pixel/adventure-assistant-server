@@ -1,0 +1,17 @@
+[Unit]
+Description=Back up the planner database and media
+Wants=network-online.target
+After=network-online.target docker.service
+# Не больше четырёх попыток подряд.
+StartLimitIntervalSec=1h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=vlady
+WorkingDirectory=/srv/projects/planner
+ExecStart=/srv/projects/planner/backup.sh
+TimeoutStartSec=2h
+# Готовности базы скрипт ждёт сам; повтор — на случай, если помешало что-то другое.
+Restart=on-failure
+RestartSec=5min

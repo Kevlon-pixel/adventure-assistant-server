@@ -1,0 +1,170 @@
+# Боевой запуск на домашнем сервере. Файл самостоятельный: docker-compose.yml в корне — только для
+# разработки. Запускать через compose.sh: он подставляет образ версии, которая сейчас работает.
+#
+# Этот файл и скрипты рядом ставит на сервер человек. Из образа они не берутся: compose может
+# подключить любой каталог сервера, и подмена образа дала бы права root.
+name: planner
+
+# Номер контракта между образом api и файлами deploy/. Хранится только здесь: сборка в GitHub Actions
+# ставит его образу меткой planner.deploy.contract, а deploy.sh не ставит образ с другим номером.
+# Повышать, когда новый образ не заработает со старыми файлами на сервере (или прежний — с новыми):
+# появилась обязательная переменная, сервис, том, порт или другая команда запуска, изменились шаги
+# выгрузки. Новая необязательная настройка и обычная миграция номера не меняют.
+x-planner-deploy-contract: 1
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+x-app: &app
+  <<: *service
+  # Только точный digest, его подставляют скрипты.
+  image: ${PLANNER_API_IMAGE:?digest of the api image is required, use compose.sh}
+  # Не root. Группа — владельца каталога на сервере: по ней читается ключ Firebase (640).
+  user: "10001:${PLANNER_GID:-1000}"
+  cap_drop: [ALL]
+  environment:
+    APP_ENVIRONMENT: production
+    # Пароль входит в адрес, поэтому в нём допустимы только буквы, цифры, «-» и «_».
+    APP_DATABASE_URL: postgresql+asyncpg://planner:${PLANNER_DB_PASSWORD:?is required}@db:5432/planner
+    APP_REDIS_URL: redis://redis:6379/0
+    APP_JWT_SECRET: ${APP_JWT_SECRET:?is required}
+    APP_MEDIA_DIR: /data/media
+    # Без файла сервер работает, но не напоминает.
+    APP_FIREBASE_CREDENTIALS_FILE: /run/secrets/planner/firebase-service-account.json
+    APP_SOURCE_CONTACT: ${APP_SOURCE_CONTACT:-}
+    # Своего OSRM на сервере нет: все маршруты строит внешний.
+    APP_OSRM_FOOT_URL: ""
+    APP_OSRM_CAR_URL: ""
+    APP_EXTERNAL_ROUTING_ENABLED: ${APP_EXTERNAL_ROUTING_ENABLED:-true}
+    # Включён осознанным решением владельца проекта, как и в docker-compose.yml.
+    APP_GEOCODING_ENABLED: ${APP_GEOCODING_ENABLED:-true}
+    # Чьему X-Forwarded-For верить. Прокси работает на самом сервере, и его запросы приходят в
+    # контейнер с адреса шлюза сети. Не «*»: тогда адрес подделает любой контейнер сети.
+    FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.10.1}
+    # Строка без значения передаёт переменную, только если она задана в .env.
+    APP_EXTERNAL_ROUTING_FOOT_URL:
+    APP_EXTERNAL_ROUTING_CAR_URL:
+    APP_EXTERNAL_ROUTING_ATTRIBUTION:
+    APP_EXTERNAL_ROUTING_INTERVAL_S:
+    APP_GEOCODING_URL:
+    APP_GEOCODING_ATTRIBUTION:
+    APP_GEOCODING_INTERVAL_S:
+    APP_CORS_ORIGINS:
+    APP_ACCESS_TTL_MIN:
+    APP_REFRESH_TTL_DAYS:
+    APP_AUTH_RATE_LIMIT_PER_MIN:
+    APP_GUEST_RATE_LIMIT_PER_MIN:
+    APP_MAX_UPLOAD_MB:
+    APP_IMAGE_MAX_SIDE_PX:
+    APP_REMINDER_LEAD_MIN:
+    APP_REMINDER_POLL_S:
+    APP_MEDIA_CLEANUP_INTERVAL_H:
+    APP_MEDIA_ORPHAN_GRACE_H:
+    APP_OVERPASS_URLS:
+    APP_AREA_MAX_PARALLEL:
+    APP_AREA_REFRESH_DAYS:
+    APP_AREA_QUEUE_MAX:
+    APP_AREA_GUEST_LIMIT_PER_HOUR:
+    APP_AREA_USER_LIMIT_PER_HOUR:
+  volumes:
+    - media_data:/data/media
+    - ./secrets:/run/secrets/planner:ro
+
+services:
+  db:
+    <<: *service
+    # Выгрузка этот образ не меняет: смена образа базы — отдельное действие, см. .env.example.
+    image: ${PLANNER_DB_IMAGE:?is required}
+    # Без подробностей ошибок: в них попадают значения, например почта при повторной регистрации.
+    command: postgres -c log_error_verbosity=terse
+    mem_limit: ${PLANNER_DB_MEMORY:-1g}
+    cpus: ${PLANNER_DB_CPUS:-2}
+    stop_grace_period: 1m
+    environment:
+      POSTGRES_USER: planner
+      # Действует только при создании базы: позже пароль меняют в самой базе и в .env.
+      POSTGRES_PASSWORD: ${PLANNER_DB_PASSWORD:?is required}
+      POSTGRES_DB: planner
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      # -h обязателен: при создании базы временный сервер отвечает только через сокет.
+      test: ["CMD-SHELL", "pg_isready -h localhost -U planner -d planner"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  redis:
+    <<: *service
+    image: redis:7.4.9-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    # Только кэш: на диск не пишет, а при нехватке памяти вытесняет записи со сроком, а не падает.
+    command: redis-server --save "" --maxmemory 192mb --maxmemory-policy volatile-lru
+    mem_limit: ${PLANNER_REDIS_MEMORY:-256m}
+    cpus: ${PLANNER_REDIS_CPUS:-0.5}
+    tmpfs: /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # Одноразовые задачи: миграции перед запуском новой версии, копия и восстановление media.
+  # Профиль не даёт запускаться вместе с остальными.
+  migrate:
+    <<: *app
+    profiles: ["tools"]
+    restart: "no"
+    command: alembic upgrade head
+    mem_limit: ${PLANNER_API_MEMORY:-1g}
+    cpus: ${PLANNER_API_CPUS:-2}
+
+  api:
+    <<: *app
+    # Без журнала доступа: в нём были бы адреса с параметрами, а в них — токен устройства.
+    # Ошибки приложения в журнал попадают.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log
+    mem_limit: ${PLANNER_API_MEMORY:-1g}
+    cpus: ${PLANNER_API_CPUS:-2}
+    ports:
+      - "127.0.0.1:${PLANNER_PORT:-8010}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # /health отвечает 503, когда база недоступна.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  worker:
+    <<: *app
+    command: python -m app.worker
+    mem_limit: ${PLANNER_WORKER_MEMORY:-1g}
+    cpus: ${PLANNER_WORKER_CPUS:-2}
+    # Начатые отправки напоминаний нужно успеть закончить: прерванную повторить уже нельзя.
+    stop_grace_period: 40s
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  default:
+    ipam:
+      config:
+        # Подсеть закреплена, чтобы адрес шлюза не менялся: он указан в FORWARDED_ALLOW_IPS.
+        - subnet: ${PLANNER_SUBNET:-172.30.10.0/24}
+          gateway: ${PLANNER_GATEWAY:-172.30.10.1}
+
+volumes:
+  db_data:
+  media_data:

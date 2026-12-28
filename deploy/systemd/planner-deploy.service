@@ -1,0 +1,14 @@
+# Образец. Установка: скопировать planner-*.service и planner-*.timer в /etc/systemd/system/, затем
+# systemctl daemon-reload && systemctl enable --now planner-deploy.timer planner-backup.timer
+[Unit]
+Description=Deploy the planner server
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=vlady
+WorkingDirectory=/srv/projects/planner
+ExecStart=/srv/projects/planner/deploy.sh
+# С запасом на копию базы, миграции и возврат прежней версии.
+TimeoutStartSec=1h

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new planner server version every 5 minutes
+
+[Timer]
+OnBootSec=2min
+# Отсчёт от конца прошлого запуска: долгая выгрузка на следующую не наложится.
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,3 +1,6 @@
+# Этапы идут друг за другом: lint → test → build → publish. Упавший останавливает следующие.
+# Задания выгрузки здесь нет: репозиторий открытый, поэтому доступа к серверу у GitHub нет. Сервер сам
+# по таймеру забирает образ с тегом main (deploy/deploy.sh).
 name: CI
 
 on:
@@ -5,9 +8,46 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+# Публикации не накладываются: запуски main идут по очереди. Устаревшая проверка pull request отменяется.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Действия закреплены полным SHA: тег владелец действия может переставить на другой код.
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Зависимости
+        run: uv sync --frozen
+      - name: Стиль и форматирование
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Скрипты выгрузки
+        run: shellcheck deploy/*.sh tests/deploy/*.sh
+      - name: Боевая конфигурация и номер контракта
+        env:
+          PLANNER_API_IMAGE: api
+          PLANNER_DB_IMAGE: db
+          PLANNER_DB_PASSWORD: lint
+          APP_JWT_SECRET: lint
+        run: |
+          docker compose -f deploy/compose.prod.yml --profile tools config --quiet
+          grep -qE '^x-planner-deploy-contract: [1-9][0-9]*$' deploy/compose.prod.yml
+
+  test:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       # Тесты работают с настоящей PostgreSQL с PostGIS; расширения создаёт первая миграция.
       postgres:
@@ -18,8 +58,9 @@ jobs:
           POSTGRES_DB: planner_test
         ports:
           - 5433:5432
+        # -h обязателен: пока образ ставит расширения, временный сервер отвечает только через сокет.
         options: >-
-          --health-cmd "pg_isready -U planner -d planner_test"
+          --health-cmd "pg_isready -h localhost -U planner -d planner_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -34,15 +75,151 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Зависимости
         run: uv sync --frozen
-      - name: Стиль и форматирование
-        run: |
-          uv run ruff check .
-          uv run ruff format --check .
       - name: Тесты
         env:
           TEST_REDIS_URL: redis://localhost:6380/0
         run: uv run pytest
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      # Одноразовый реестр: через него образ проверяется настоящим deploy.sh.
+      registry:
+        image: registry:3
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Номер контракта выгрузки
+        id: contract
+        run: |
+          sed -n 's/^x-planner-deploy-contract: */number=/p' deploy/compose.prod.yml >> "$GITHUB_OUTPUT"
+      - name: Образ api
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: localhost:5000/api:main
+          labels: |
+            planner.deploy.contract=${{ steps.contract.outputs.number }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+      - name: Образ db
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker/db
+          platforms: linux/amd64
+          load: true
+          tags: localhost:5000/db:main
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=db
+          cache-to: type=gha,scope=db,mode=max
+      - name: В образе нет секретов
+        run: |
+          found="$(docker run --rm localhost:5000/api:main find /app /data /run -not -path '/app/.venv/*' \
+            \( -name '.env*' -o -name 'secrets' -o -name '*service-account*' \))"
+          test -z "$found" || { echo "$found"; exit 1; }
+      # Пустой сервер: номер контракта, миграции, запуск и /health; затем копия и восстановление.
+      - name: Проверка выгрузки
+        run: |
+          cp -R deploy "$RUNNER_TEMP/planner"
+          cd "$RUNNER_TEMP/planner"
+          docker push -q localhost:5000/api:main
+          docker push -q localhost:5000/db:main
+          {
+            echo "PLANNER_API_REPOSITORY=localhost:5000/api"
+            echo "PLANNER_DB_IMAGE=$(docker image inspect -f '{{index .RepoDigests 0}}' localhost:5000/db:main)"
+            echo "PLANNER_DB_PASSWORD=$(openssl rand -hex 32)"
+            echo "APP_JWT_SECRET=$(openssl rand -hex 32)"
+            echo "PLANNER_GID=$(id -g)"
+          } > .env
+          chmod 600 .env
+          ./deploy.sh
+          curl -fsS http://127.0.0.1:8010/health
+          ./backup.sh
+          copy="$(ls backups/full)"
+          ./restore.sh "backups/full/$copy" <<< "$copy"
+          curl -fsS http://127.0.0.1:8010/health
+      - name: Журнал неудачной выгрузки
+        if: failure()
+        run: cat "$RUNNER_TEMP/planner/state/last-failure.log" || true
+      # kill -9 посреди выгрузки и восстановления: сервер должен вернуться в рабочее состояние сам.
+      - name: Прерванные операции
+        env:
+          REGISTRY: localhost:5000
+          API_IMAGE: localhost:5000/api:main
+          VERBOSE: "1"
+        run: |
+          DB_IMAGE="$(docker image inspect -f '{{index .RepoDigests 0}}' localhost:5000/db:main)" \
+            tests/deploy/interruptions.sh
+      # Публикуются те же образы, что прошли проверку, а не собранные заново.
+      - name: Сохранить образы для публикации
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save localhost:5000/api:main localhost:5000/db:main | gzip > "$RUNNER_TEMP/images.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: images
+          path: ${{ runner.temp }}/images.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Право записи есть только здесь, и код репозитория в этом задании не выполняется.
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+      - name: Публикация
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gunzip -c images.tar.gz | docker load
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Тег по коммиту публикуется всегда.
+          for name in db api; do
+            image="ghcr.io/kevlon-pixel/adventure-assistant-server-$name"
+            docker tag "localhost:5000/$name:main" "$image:sha-$GITHUB_SHA"
+            docker push -q "$image:sha-$GITHUB_SHA"
+            docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$image:sha-$GITHUB_SHA" |
+              grep "^$image@" >> "$GITHUB_STEP_SUMMARY"
+          done
+          # Перезапуск старого коммита не должен вернуть тегу main старый образ: сервер бы его поставил.
+          head="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f 1)"
+          if [ -z "$head" ]; then
+            echo "::error::Не удалось узнать вершину main, тег main не переставлен"
+            exit 1
+          fi
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            # У api — последним: по нему сервер узнаёт о новой версии.
+            for name in db api; do
+              image="ghcr.io/kevlon-pixel/adventure-assistant-server-$name"
+              docker tag "localhost:5000/$name:main" "$image:main"
+              docker push -q "$image:main"
+            done
+          else
+            echo "::notice::Вершина main уже $head, тег main не переставлен"
+          fi
+          docker logout ghcr.io
