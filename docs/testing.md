@@ -4,6 +4,7 @@
 |---|---|---|
 | `make test` | Запущенная `db` | Все тесты |
 | `make lint` | Ничего | Стиль и форматирование (ruff) |
+| `tests/deploy/interruptions.sh` | Linux, Docker, реестр и собранные образы | [Обрывы выгрузки и восстановления](#обрывы-выгрузки-и-восстановления) |
 
 `tests/`, pytest. Тесты ходят в приложение через HTTP-клиент поверх
 ASGI и работают с настоящей PostgreSQL с PostGIS — отдельной базой
@@ -17,6 +18,7 @@ ASGI и работают с настоящей PostgreSQL с PostGIS — отд�
 | `test_validation_errors.py` | Форма ответа 422 |
 | `test_create_user.py` | Создание пользователя из командной строки |
 | `test_migrations.py` | Одна цепочка миграций, схема совпадает с моделями, поездки переживают миграцию `0015` |
+| `test_db_errors.py` | В тексте ошибки базы есть запрос, но нет значений его параметров |
 | `test_repairs.py` | Исправление данных миграцией `0012` |
 | `test_compose.py` | Какие порты открывает `docker-compose.yml`, перезапуск сервисов, передача настроек |
 | `test_catalog.py` | Поиск, фильтры, геопоиск, права на правку, сброс кэша, черновики, города, группы категорий, время на посещение |
@@ -62,6 +64,42 @@ ASGI и работают с настоящей PostgreSQL с PostGIS — отд�
 
 Те же проверки выполняет GitHub Actions — см.
 [deployment.md](deployment.md#проверки-в-github-actions).
+
+## Обрывы выгрузки и восстановления
+
+`tests/deploy/interruptions.sh` проверяет скрипты из `deploy/` на настоящих
+контейнерах. Чаще всего скрипт убивают (`kill -9`) на точно выбранной команде
+Docker, а затем, как на сервере, запускают `deploy.sh`. После этого сервер должен
+отвечать, работать на ожидаемой версии и с целыми данными. Проверяются:
+
+- обрыв миграции, возврата прежней версии, записи состояния и разных шагов
+  восстановления, закрытый терминал;
+- неисправная версия: `api` не отвечает, `worker` падает, прежняя версия не
+  запускается;
+- отказ до любых изменений: повреждённая копия или копия без сумм, чужая группа
+  `secrets/`, негодная настройка;
+- сохранность нужных копий и образов при уборке.
+
+Нужны Linux и Docker; полный прогон длится больше 20 минут. pytest его не
+запускает, в GitHub Actions он идёт на этапе build. Проект Compose называется
+`planner-interruptions`, порт — 18011: рабочему серверу тест не мешает, но
+нагружает компьютер.
+
+```bash
+docker run -d --name planner-registry -p 127.0.0.1:5000:5000 registry:3
+contract="$(sed -n 's/^x-planner-deploy-contract: *//p' deploy/compose.prod.yml)"
+docker build --label "planner.deploy.contract=$contract" -t localhost:5000/api:main .
+docker build -t localhost:5000/db:main docker/db
+docker push localhost:5000/db:main
+
+export REGISTRY=localhost:5000 API_IMAGE=localhost:5000/api:main
+export DB_IMAGE="$(docker image inspect -f '{{index .RepoDigests 0}}' localhost:5000/db:main)"
+tests/deploy/interruptions.sh                                  # все проверки
+tests/deploy/interruptions.sh test_restore_killed_after_stop   # одна
+docker rm -f planner-registry
+```
+
+`VERBOSE=1` показывает журнал упавшей проверки.
 
 ## Проверка вместе с приложением
 

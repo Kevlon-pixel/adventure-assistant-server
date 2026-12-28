@@ -143,9 +143,10 @@ flowchart LR
 │                     создание пользователя, подготовка данных маршрутизатора
 ├── tests/
 ├── docker/db/        образ PostgreSQL с PostGIS
+├── deploy/           боевой сервер: Compose, выгрузка, копии, таймеры
 ├── docs/             документация
-├── .github/          проверки в GitHub Actions
-├── docker-compose.yml
+├── .github/          проверки и публикация образов в GitHub Actions
+├── docker-compose.yml   запуск на компьютере разработчика
 ├── Dockerfile        образ сервера
 └── Makefile          частые команды
 ```

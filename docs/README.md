@@ -21,7 +21,7 @@
 | [recommendations.md](recommendations.md) | Алгоритмы подбора: план от одной точки и план поездки по городам |
 | [reminders.md](reminders.md) | Напоминания о событиях: push-уведомления |
 | [catalog-data.md](catalog-data.md) | Каталог достопримечательностей: источники, правила отбора, сборка файла региона |
-| [deployment.md](deployment.md) | Запуск, порты, настройки, скрипты |
+| [deployment.md](deployment.md) | Запуск, порты, настройки, скрипты, GitHub Actions, боевой сервер |
 | [testing.md](testing.md) | Тесты |
 | [technical-notes.md](technical-notes.md) | Технические особенности и неочевидные места |
 | [conventions.md](conventions.md) | Соглашения: README, язык, коммиты, код |
